@@ -2,7 +2,58 @@ window.WRAPPED_DATA = {
   demoLabel: "Демо-версия",
   cover: {
     title: "Итоги 2026",
-    subtitle: "Наш год в переписке"
+    subtitle: "Наш год в переписке",
+    startButton: "Узнать больше →",
+    cards: [
+      {
+        id: "mine",
+        theme: "dark",
+        label: "Ты",
+        icon: "♛",
+        rows: [
+          { icon: "chat", text: "44 сообщения" },
+          { icon: "clock", text: "44 мин голосовых" },
+          { icon: "video", text: "44 кружочка" }
+        ],
+        detail: {
+          title: "Мои итоги",
+          lines: [
+            "Всего сообщений — 44",
+            "Голосовых — 44 мин",
+            "Кружочков — 44"
+          ],
+          statLabel: "Моих сообщений",
+          statValue: "44",
+          bars: [38, 62, 48, 84, 58, 92, 66],
+          towersLabel: "Когда я чаще пишу",
+          towers: [30, 46, 62, 88, 70, 54, 40]
+        }
+      },
+      {
+        id: "her",
+        theme: "light",
+        label: "Она",
+        icon: "✿",
+        rows: [
+          { icon: "chat", text: "44 сообщения" },
+          { icon: "clock", text: "44 мин голосовых" },
+          { icon: "video", text: "44 кружочка" }
+        ],
+        detail: {
+          title: "Её итоги",
+          lines: [
+            "Всего сообщений — 44",
+            "Голосовых — 44 мин",
+            "Кружочков — 44"
+          ],
+          statLabel: "Её сообщений",
+          statValue: "44",
+          bars: [54, 40, 74, 52, 88, 60, 46],
+          towersLabel: "Когда она чаще пишет",
+          towers: [44, 58, 40, 66, 92, 76, 50]
+        }
+      }
+    ]
   },
   screens: [
     {
@@ -15,7 +66,7 @@ window.WRAPPED_DATA = {
       scene: "bubbles",
       insightLabel: "Сообщений в демо",
       insightValue: "44",
-      chart: "bars"
+      chart: { type: "bars", data: [54, 40, 74, 52, 88, 60, 46] }
     },
     {
       id: "my-messages",
@@ -27,7 +78,7 @@ window.WRAPPED_DATA = {
       scene: "bubbles",
       insightLabel: "Сообщений в демо",
       insightValue: "44",
-      chart: "bars"
+      chart: { type: "bars", data: [38, 62, 48, 84, 58, 92, 66] }
     },
     {
       id: "her-voice",
@@ -39,7 +90,7 @@ window.WRAPPED_DATA = {
       scene: "wave",
       insightLabel: "Длительность в демо",
       insightValue: "44 мин",
-      chart: "ring"
+      chart: { type: "ring", data: [44] }
     },
     {
       id: "my-voice",
@@ -51,7 +102,7 @@ window.WRAPPED_DATA = {
       scene: "wave",
       insightLabel: "Длительность в демо",
       insightValue: "44 мин",
-      chart: "ring"
+      chart: { type: "ring", data: [44] }
     },
     {
       id: "her-circles",
@@ -63,7 +114,7 @@ window.WRAPPED_DATA = {
       scene: "circle",
       insightLabel: "Кружочков в демо",
       insightValue: "44",
-      chart: "ring"
+      chart: { type: "ring", data: [44] }
     },
     {
       id: "my-circles",
@@ -75,7 +126,7 @@ window.WRAPPED_DATA = {
       scene: "circle",
       insightLabel: "Кружочков в демо",
       insightValue: "44",
-      chart: "ring"
+      chart: { type: "ring", data: [44] }
     },
     {
       id: "her-time",
@@ -87,7 +138,12 @@ window.WRAPPED_DATA = {
       scene: "clock",
       insightLabel: "Активность по часам",
       insightValue: "44:00",
-      chart: "towers"
+      chart: {
+        type: "towers",
+        data: [44, 44, 44, 44, 44, 44, 44],
+        labels: ["00", "04", "08", "12", "16", "20", "24"],
+        note: "Условное время демо"
+      }
     },
     {
       id: "my-time",
@@ -99,7 +155,12 @@ window.WRAPPED_DATA = {
       scene: "clock",
       insightLabel: "Активность по часам",
       insightValue: "44:00",
-      chart: "towers"
+      chart: {
+        type: "towers",
+        data: [44, 44, 44, 44, 44, 44, 44],
+        labels: ["00", "04", "08", "12", "16", "20", "24"],
+        note: "Условное время демо"
+      }
     },
     {
       id: "her-night",
@@ -111,7 +172,7 @@ window.WRAPPED_DATA = {
       scene: "moon",
       insightLabel: "Ночных сообщений",
       insightValue: "44",
-      chart: "bars"
+      chart: { type: "bars", data: [46, 62, 38, 74, 50, 84, 56] }
     },
     {
       id: "my-night",
@@ -123,7 +184,7 @@ window.WRAPPED_DATA = {
       scene: "night-arc",
       insightLabel: "Ночных сообщений",
       insightValue: "44",
-      chart: "bars"
+      chart: { type: "bars", data: [58, 42, 70, 48, 82, 54, 66] }
     },
     {
       id: "her-phrases",
@@ -133,7 +194,11 @@ window.WRAPPED_DATA = {
       value: "",
       unit: "",
       scene: "phrases",
-      phrases: ["Фраза 1", "Фраза 2", "Фраза 3"]
+      phrases: [
+        { text: "Фраза 1", count: "44" },
+        { text: "Фраза 2", count: "44" },
+        { text: "Фраза 3", count: "44" }
+      ]
     },
     {
       id: "my-phrases",
@@ -143,11 +208,22 @@ window.WRAPPED_DATA = {
       value: "",
       unit: "",
       scene: "phrases",
-      phrases: ["Фраза 1", "Фраза 2", "Фраза 3"]
+      phrases: [
+        { text: "Фраза 1", count: "44" },
+        { text: "Фраза 2", count: "44" },
+        { text: "Фраза 3", count: "44" }
+      ]
     }
   ],
   final: {
     title: "Наш год в переписке",
-    subtitle: "С Новым годом!"
+    subtitle: "С Новым годом!",
+    restartButton: "Посмотреть сначала"
+  },
+  future: {
+    topics: [],
+    matches: [],
+    activeDay: null,
+    memorable: []
   }
 };
