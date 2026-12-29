@@ -8,7 +8,6 @@
 
   let position = "intro";
   let screenIndex = 0;
-  let coverDetail = null;
   let transitionLocked = false;
   let touchStartX = 0;
   let touchStartY = 0;
@@ -23,20 +22,40 @@
   let gameAnswered = null;
   let gameScore = 0;
   let gameFinished = false;
+  let gameStarted = false;
 
-  const iconPaths = {
-    chat: "M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.4 3.4A.6.6 0 0 1 4.6 19V16H4a.01.01 0 0 1-.01-.01V6.5Z",
-    clock: "M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Zm0 4v5l3.6 2.2",
-    video: "M4 7.5A2.5 2.5 0 0 1 6.5 5h7A2.5 2.5 0 0 1 16 7.5v9A2.5 2.5 0 0 1 13.5 19h-7A2.5 2.5 0 0 1 4 16.5v-9Zm12 3.2 4-2.4v8.4l-4-2.4"
-  };
+  let quizStep = 0;
+  let quizAnswered = null;
+  let quizScore = 0;
+  let quizFinished = false;
 
-  function icon(name) {
-    return `<svg class="row-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${iconPaths[name]}"/></svg>`;
+  /* ---------- Утилиты и расчёты ---------- */
+
+  function num(v) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function esc(text) {
+    return String(text == null ? "" : text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  function hourLabel(h) {
+    return pad2(h) + ":00";
   }
 
   function count(value, suffix) {
+    const v = num(value);
     const s = suffix || "";
-    return `<span class="count" data-count="${value}" data-suffix="${s}">${value}${s}</span>`;
+    return `<span class="count" data-count="${v}" data-suffix="${esc(s)}">${v}${esc(s)}</span>`;
   }
 
   function animateCounts(root) {
@@ -59,64 +78,290 @@
     });
   }
 
-  function barsMarkup(values, className) {
-    return `
-      <div class="${className}" aria-hidden="true">
-        ${values.map((h, i) => `<span class="chart-bar" style="--h:${h}%;--i:${i}"></span>`).join("")}
-      </div>
-    `;
+  function ratioText(ratio) {
+    if (!Number.isFinite(ratio) || ratio <= 0) return "";
+    const rounded = ratio >= 10 ? Math.round(ratio) : Math.round(ratio * 10) / 10;
+    return String(rounded).replace(".", ",");
   }
 
-  function towersMarkup(chart) {
-    return `
-      <div class="tower-chart" aria-hidden="true">
-        ${chart.data.map((h, i) => `<span class="tower" style="--h:${h}%;--i:${i}"></span>`).join("")}
-      </div>
-      <div class="tower-labels" aria-hidden="true">
-        ${chart.labels.map((label) => `<span>${label}</span>`).join("")}
-      </div>
-    `;
+  function arr24(source) {
+    const out = [];
+    for (let i = 0; i < 24; i++) out.push(num(source && source[i]));
+    return out;
   }
 
-  /* ---------- Заставка ---------- */
-
-  function cardMarkup(card) {
-    const isDetail = coverDetail === card.id;
-    const isAway = coverDetail && !isDetail;
-    const state = isDetail ? "is-detail" : isAway ? "is-away" : "";
-    return `
-      <button class="deck-card ${card.theme}-card ${state}" type="button" data-card="${card.id}"
-        aria-pressed="${isDetail}" aria-label="${card.detail.title}">
-        <span class="card-badge">${card.icon}</span>
-        <span class="card-name">${card.label} <span class="card-heart">♥</span></span>
-        <span class="card-rows">
-          ${card.rows.map((row) => {
-            const parts = row.text.split(" ");
-            return `<span class="card-row">${icon(row.icon)}<span class="row-text"><b>${parts[0]}</b><small>${parts.slice(1).join(" ")}</small></span></span>`;
-          }).join("")}
-        </span>
-      </button>
-    `;
+  function winnerOf(her, me) {
+    if (her > me) return "Она";
+    if (me > her) return "Я";
+    return "Ничья";
   }
 
-  function detailMarkup(card) {
+  const HABIT_LABELS = [
+    ["first", "Пишет первым"],
+    ["voice", "Отправляет голосовые"],
+    ["circles", "Отправляет кружочки"],
+    ["emoji", "Использует эмодзи"],
+    ["night", "Пишет ночью"],
+    ["laughter", "Смеётся в сообщениях"],
+    ["short", "Отвечает коротко"]
+  ];
+
+  function computeStats(raw) {
+    const r = raw || {};
+    const msgs = r.messages || {};
+    const herMsg = num(msgs.her);
+    const meMsg = num(msgs.me);
+    const totalMsg = herMsg + meMsg;
+    const herPct = totalMsg > 0 ? Math.round((herMsg / totalMsg) * 100) : 0;
+    const mePct = totalMsg > 0 ? 100 - herPct : 0;
+
+    const voice = r.voice || {};
+    const herVoice = voice.her || {};
+    const meVoice = voice.me || {};
+    const voiceMinutes = num(herVoice.minutes) + num(meVoice.minutes);
+    const voiceCount = num(herVoice.count) + num(meVoice.count);
+    const voiceLongest = Math.max(num(herVoice.longest), num(meVoice.longest));
+
+    const circles = r.circles || {};
+    const herCircles = circles.her || {};
+    const meCircles = circles.me || {};
+    const circlesTotal = num(herCircles.count) + num(meCircles.count);
+    const circlesMinutes = num(herCircles.minutes) + num(meCircles.minutes);
+    const record = circles.record && num(circles.record.count) > 0 ? circles.record : null;
+
+    const weekday = (Array.isArray(r.weekday) ? r.weekday : []).map((d) => ({
+      label: (d && d.label) || "",
+      her: num(d && d.her),
+      me: num(d && d.me),
+      total: num(d && d.her) + num(d && d.me)
+    }));
+    const weekdayMax = weekday.reduce((m, d) => Math.max(m, d.total), 0);
+    const weekdayPeaks = weekday.filter((d) => d.total === weekdayMax && weekdayMax > 0);
+
+    const hourlyHer = arr24(r.hourly && r.hourly.her);
+    const hourlyMe = arr24(r.hourly && r.hourly.me);
+    const hourlyCombined = hourlyHer.map((v, i) => v + hourlyMe[i]);
+    const hourlyTotal = hourlyCombined.reduce((a, b) => a + b, 0);
+    const hourlyMax = hourlyCombined.reduce((m, v) => Math.max(m, v), 0);
+    let overlapHour = null;
+    let nightCount = 0;
+    let nightPeakHour = null;
+    if (hourlyTotal > 0) {
+      overlapHour = hourlyCombined.indexOf(hourlyMax);
+      let nightBest = -1;
+      for (let h = 0; h <= 5; h++) {
+        nightCount += hourlyCombined[h];
+        if (hourlyCombined[h] > nightBest) {
+          nightBest = hourlyCombined[h];
+          nightPeakHour = h;
+        }
+      }
+      if (nightCount === 0) nightPeakHour = null;
+    }
+
+    const totalActiveDays = num(r.totalActiveDays);
+    const avgPerDay = totalActiveDays > 0 ? totalMsg / totalActiveDays : 0;
+    const activeDayMessages = num(r.activeDay && r.activeDay.messages);
+    const activeDayRatio = avgPerDay > 0 && activeDayMessages > 0 ? activeDayMessages / avgPerDay : 0;
+
+    const battleRows = HABIT_LABELS.map(([key, label]) => {
+      const row = (r.habits && r.habits[key]) || {};
+      const her = num(row.her);
+      const me = num(row.me);
+      const sum = her + me;
+      return {
+        label,
+        her,
+        me,
+        winner: winnerOf(her, me),
+        share: sum > 0 ? Math.round((her / sum) * 100) : 50
+      };
+    }).filter((row) => row.her + row.me > 0);
+
+    const emojiMap = new Map();
+    [r.emoji && r.emoji.her, r.emoji && r.emoji.me].forEach((list) => {
+      (Array.isArray(list) ? list : []).forEach((item) => {
+        if (!item || !item.emoji) return;
+        emojiMap.set(item.emoji, (emojiMap.get(item.emoji) || 0) + num(item.count));
+      });
+    });
+    let emojiCommon = null;
+    emojiMap.forEach((sum, emoji) => {
+      if (!emojiCommon || sum > emojiCommon.count) emojiCommon = { emoji, count: sum };
+    });
+
+    const phrases = (Array.isArray(r.phrases) ? r.phrases : [])
+      .filter((p) => p && p.text)
+      .map((p) => ({ text: String(p.text), her: num(p.her), me: num(p.me) }));
+    const topPhrase = phrases.reduce(
+      (best, p) => (!best || p.her + p.me > best.her + best.me ? p : best),
+      null
+    );
+
+    const words = r.words || {};
+    const wordEntries = (list) =>
+      (Array.isArray(list) ? list : [])
+        .filter((w) => w && w.text && num(w.count) > 0)
+        .map((w) => ({ text: String(w.text), count: num(w.count) }));
+    const allWordCounts = [
+      ...wordEntries(words.her),
+      ...wordEntries(words.me),
+      ...wordEntries(words.common)
+    ].map((w) => w.count);
+    const wordMax = allWordCounts.reduce((m, v) => Math.max(m, v), 0);
+    const wordSize = (countValue, base) => {
+      if (!wordMax) return base || 16;
+      return Math.round(14 + (countValue / wordMax) * 16);
+    };
+
+    const matchCommon = r.matches && Array.isArray(r.matches.common) ? r.matches.common : [];
+
+    return {
+      herMsg,
+      meMsg,
+      totalMsg,
+      herPct,
+      mePct,
+      voice: {
+        herMinutes: num(herVoice.minutes),
+        meMinutes: num(meVoice.minutes),
+        totalMinutes: voiceMinutes,
+        totalCount: voiceCount,
+        longest: voiceLongest
+      },
+      circles: {
+        herCount: num(herCircles.count),
+        meCount: num(meCircles.count),
+        total: circlesTotal,
+        minutes: circlesMinutes,
+        activeDay: (circles && circles.activeDay) || "",
+        record
+      },
+      weekday,
+      weekdayMax,
+      weekdayPeaks,
+      hourly: { her: hourlyHer, me: hourlyMe, combined: hourlyCombined, max: hourlyMax, total: hourlyTotal },
+      overlapHour,
+      nightCount,
+      nightPeakHour,
+      avgPerDay: Math.round(avgPerDay),
+      activeDay: {
+        date: (r.activeDay && r.activeDay.date) || "",
+        messages: activeDayMessages,
+        ratio: activeDayRatio
+      },
+      battleRows,
+      emojiCommon,
+      phrases,
+      topPhrase,
+      words: {
+        her: wordEntries(words.her),
+        me: wordEntries(words.me),
+        common: wordEntries(words.common),
+        commonPhrase: words.commonPhrase && words.commonPhrase.text
+          ? {
+              text: String(words.commonPhrase.text),
+              total: num(words.commonPhrase.her) + num(words.commonPhrase.me)
+            }
+          : null,
+        size: wordSize
+      },
+      roles: r.roles || null,
+      matchTop: matchCommon.length ? matchCommon[0] : null,
+      timezone: r.timezone || ""
+    };
+  }
+
+  function uniqueOptions(values) {
+    const out = [];
+    values.forEach((v) => {
+      if (!out.includes(v)) out.push(v);
+    });
+    return out;
+  }
+
+  function buildQuiz(raw, stats) {
+    const questions = [];
+    const winnerQuestion = (question, her, me) => {
+      if (her + me <= 0) return;
+      questions.push({
+        question,
+        options: ["Она", "Я", "Одинаково"],
+        correct: winnerOf(her, me) === "Ничья" ? "Одинаково" : winnerOf(her, me)
+      });
+    };
+
+    winnerQuestion("Кто отправил больше сообщений?", stats.herMsg, stats.meMsg);
+    winnerQuestion("Чьи голосовые длиннее в сумме?", stats.voice.herMinutes, stats.voice.meMinutes);
+    winnerQuestion("Кто отправил больше кружочков?", stats.circles.herCount, stats.circles.meCount);
+
+    if (stats.totalMsg > 0) {
+      let options = uniqueOptions([stats.totalMsg, stats.herMsg, stats.meMsg]);
+      let extra = stats.totalMsg;
+      while (options.length < 3) {
+        extra += Math.max(stats.herMsg, stats.meMsg, 1);
+        if (!options.includes(extra)) options.push(extra);
+        else extra += 1;
+      }
+      questions.push({
+        question: "Сколько сообщений мы отправили вместе?",
+        options: options.slice(0, 3),
+        correct: stats.totalMsg
+      });
+    }
+
+    if (stats.activeDay.messages > 0) {
+      let options = uniqueOptions([stats.activeDay.messages, stats.avgPerDay, stats.totalMsg]);
+      let extra = stats.activeDay.messages;
+      while (options.length < 3) {
+        extra += Math.max(stats.avgPerDay, 1);
+        if (!options.includes(extra)) options.push(extra);
+        else extra += 1;
+      }
+      questions.push({
+        question: "Сколько сообщений было в самый активный день?",
+        options: options.slice(0, 3),
+        correct: stats.activeDay.messages
+      });
+    }
+
+    if (stats.weekdayPeaks.length === 1 && stats.weekdayMax > 0) {
+      const peak = stats.weekdayPeaks[0];
+      const sorted = [...stats.weekday].sort((a, b) => a.total - b.total);
+      const others = [];
+      sorted.forEach((d) => {
+        if (d.label !== peak.label && !others.includes(d.label)) others.push(d.label);
+      });
+      if (others.length >= 2) {
+        questions.push({
+          question: "В какой день недели сообщений больше всего?",
+          options: [peak.label, others[0], others[1]],
+          correct: peak.label
+        });
+      }
+    }
+
+    if (stats.nightPeakHour !== null && stats.nightCount > 0) {
+      const peak = stats.nightPeakHour;
+      const nightBest = stats.hourly.combined[peak];
+      const ties = stats.hourly.combined.slice(0, 6).filter((v) => v === nightBest).length;
+      if (ties === 1) {
+        questions.push({
+          question: "В какой час ночи активность выше всего?",
+          options: [hourLabel(peak), hourLabel((peak + 1) % 6), hourLabel((peak + 2) % 6)],
+          correct: hourLabel(peak)
+        });
+      }
+    }
+
+    return questions.slice(0, 7);
+  }
+
+  function emptyMarkup(text) {
     return `
-      <aside class="detail-panel ${card.theme}-detail ${coverDetail ? "is-open" : ""}" aria-label="${card.detail.title}">
-        <button class="detail-close" type="button" aria-label="Закрыть">×</button>
-        <p class="detail-title">${card.detail.title}</p>
-        <ul class="detail-lines">
-          ${card.detail.lines.map((line) => `<li>${line}</li>`).join("")}
-        </ul>
-        <div class="detail-stat">
-          <span class="detail-stat-value">${card.detail.statValue}</span>
-          <span class="detail-stat-label">${card.detail.statLabel}</span>
-        </div>
-        <p class="detail-chart-label">Сообщения по дням</p>
-        ${barsMarkup(card.detail.bars, "detail-bars")}
-        <p class="detail-chart-label">${card.detail.towersLabel}</p>
-        ${towersMarkup({ data: card.detail.towers, labels: ["00", "04", "08", "12", "16", "20", "24"] })}
-        <p class="detail-note">${data.demoLabel}</p>
-      </aside>
+      <div class="viz-wrap">
+        <p class="empty-state">${esc(text || "Пока здесь пусто: данных для этого блока ещё нет.")}</p>
+      </div>
     `;
   }
 
@@ -127,7 +372,7 @@
   function introMarkup() {
     const intro = data.intro;
     return `
-      <section class="screen intro-screen enter-right" aria-label="${intro.title} ${intro.year}">
+      <section class="screen intro-screen enter-right" aria-label="${esc(intro.title)} ${esc(intro.year)}">
         <div class="cover-decor" aria-hidden="true">
           <span class="glow glow-a"></span>
           <span class="glow glow-b"></span>
@@ -142,9 +387,9 @@
           <p class="top-mark" aria-hidden="true"></p>
 
           <header class="intro-header">
-            <h1 class="intro-title">${intro.title} <span class="title-year">${intro.year}</span></h1>
+            <h1 class="intro-title">${esc(intro.title)} <span class="title-year">${esc(intro.year)}</span></h1>
             <p class="intro-names">
-              <span class="name-her">${intro.names[0]}</span><span class="intro-names-heart" aria-hidden="true">♥</span><span class="name-me">${intro.names[1]}</span>
+              <span class="name-her">${esc(intro.names[0])}</span><span class="intro-names-heart" aria-hidden="true">♥</span><span class="name-me">${esc(intro.names[1])}</span>
             </p>
           </header>
 
@@ -173,8 +418,8 @@
             </button>
           </div>
 
-          <p class="intro-hint" id="intro-hint">${intro.hint}</p>
-          <p class="intro-demo">${data.demoLabel}</p>
+          <p class="intro-hint" id="intro-hint">${esc(intro.hint)}</p>
+          <p class="intro-demo">${esc(data.demoLabel)}</p>
         </div>
       </section>
     `;
@@ -183,13 +428,13 @@
   function finishIntro() {
     introDone = true;
     introHolding = false;
-    const screen = document.querySelector(".intro-screen");
+    const screenEl = document.querySelector(".intro-screen");
     const btn = document.getElementById("intro-heart");
     if (btn) btn.classList.add("is-complete");
-    if (screen) {
-      screen.classList.remove("enter-right");
-      void screen.offsetWidth;
-      screen.classList.add("is-opening");
+    if (screenEl) {
+      screenEl.classList.remove("enter-right");
+      void screenEl.offsetWidth;
+      screenEl.classList.add("is-opening");
     }
     window.setTimeout(() => {
       position = "story";
@@ -268,53 +513,14 @@
     btn.addEventListener("blur", release);
   }
 
-  function coverMarkup() {
-    const detailCard = data.cover.cards.find((card) => card.id === coverDetail);
-    return `
-      <section class="screen cover ${coverDetail ? "has-detail" : ""}" aria-label="${data.cover.title}">
-        <div class="cover-decor" aria-hidden="true">
-          <span class="glow glow-a"></span>
-          <span class="glow glow-b"></span>
-          <span class="glow glow-c"></span>
-          <span class="shape heart heart-a">♥</span>
-          <span class="shape heart heart-b">♥</span>
-          <span class="shape star star-a">✦</span>
-          <span class="shape star star-b">✦</span>
-          <span class="shape star star-c">✦</span>
-          <span class="shape ring ring-a"></span>
-          <span class="shape plane">➤</span>
-        </div>
-
-        <div class="top-mark" aria-hidden="true"></div>
-
-        <header class="cover-header">
-          <h1 class="cover-title">Итоги <span class="title-year">2026</span></h1>
-          <p class="cover-underline" aria-hidden="true"></p>
-          <p class="cover-subtitle">${data.cover.subtitle} ♥</p>
-        </header>
-
-        <div class="cover-stage">
-          <div class="deck" aria-label="Карточки итогов">
-            ${data.cover.cards.map(cardMarkup).join("")}
-          </div>
-          ${detailCard ? detailMarkup(detailCard) : ""}
-        </div>
-
-        <div class="cover-actions">
-          <button class="primary-button" id="start-button" type="button">${data.cover.startButton}</button>
-          <p class="demo-label">${data.demoLabel}</p>
-        </div>
-      </section>
-    `;
-  }
-
-  /* ---------- Визуализации экранов ---------- */
+  /* ---------- Экраны: рендереры на вычисляемой статистике ---------- */
 
   function statChip(label, inner, tone) {
-    return `<div class="stat-chip ${tone || ""}"><span class="stat-chip-label">${label}</span><span class="stat-chip-value">${inner}</span></div>`;
+    return `<div class="stat-chip ${tone || ""}"><span class="stat-chip-label">${esc(label)}</span><span class="stat-chip-value">${inner}</span></div>`;
   }
 
-  function scaleMarkup(screen) {
+  function scaleMarkup(screen, stats) {
+    if (stats.totalMsg <= 0) return emptyMarkup("Сообщений пока нет в данных.");
     return `
       <div class="viz-wrap scale-scene">
         <svg class="scale-streams" viewBox="0 0 320 210" aria-hidden="true">
@@ -326,84 +532,91 @@
           <circle class="flow-dot dot-me" cx="110" cy="152" r="5" />
         </svg>
         <div class="scale-center">
-          <span class="scale-total">${count(screen.total)}</span>
+          <span class="scale-total">${count(stats.totalMsg)}</span>
           <span class="scale-caption">сообщений вместе</span>
         </div>
         <div class="scale-side side-her">
           <span class="scale-side-label">Она</span>
-          <span class="scale-side-value">${count(screen.her.count)} · ${count(screen.her.percent, "%")}</span>
+          <span class="scale-side-value">${count(stats.herMsg)} · ${count(stats.herPct, "%")}</span>
         </div>
         <div class="scale-side side-me">
           <span class="scale-side-label">Я</span>
-          <span class="scale-side-value">${count(screen.me.count)} · ${count(screen.me.percent, "%")}</span>
+          <span class="scale-side-value">${count(stats.meMsg)} · ${count(stats.mePct, "%")}</span>
         </div>
       </div>
     `;
   }
 
-  function voiceMarkup(screen) {
-    const half = Math.ceil(screen.wave.length / 2);
+  function battleMarkup(screen, stats) {
+    if (!stats.battleRows.length) return emptyMarkup("Данных для сравнения привычек пока нет.");
+    return `
+      <div class="viz-wrap battle-list">
+        ${stats.battleRows.map((row) => `
+          <div class="battle-row">
+            <span class="battle-bar-wrap"><span class="battle-bar bar-her" style="width:${row.share}%"></span></span>
+            <span class="battle-center">
+              <span class="battle-label">${esc(row.label)}</span>
+              <span class="battle-result">${esc(row.winner)} · ${row.her} : ${row.me}</span>
+            </span>
+            <span class="battle-bar-wrap"><span class="battle-bar bar-me" style="width:${100 - row.share}%"></span></span>
+          </div>
+        `).join("")}
+        <p class="battle-note">Общего победителя нет: у каждого свои сильные стороны</p>
+      </div>
+    `;
+  }
+
+  function voiceMarkup(screen, stats) {
+    const v = stats.voice;
+    if (v.totalMinutes <= 0 && v.totalCount <= 0) return emptyMarkup("Голосовых сообщений в данных пока нет.");
+    const wave = Array.isArray(screen.wave) && screen.wave.length ? screen.wave : [30, 60, 45, 80, 50];
+    const half = Math.ceil(wave.length / 2);
     return `
       <div class="viz-wrap">
         <div class="voice-total">
-          <span class="voice-total-value">${count(screen.totalMin, " мин")}</span>
-          <span class="voice-total-caption">голосовых вместе · ${screen.count} сообщений</span>
+          <span class="voice-total-value">${count(v.totalMinutes, " мин")}</span>
+          <span class="voice-total-caption">голосовых вместе · ${count(v.totalCount)} сообщений</span>
         </div>
         <div class="voice-wave" aria-hidden="true">
-          ${screen.wave.map((h, i) => `<span class="voice-bar ${i < half ? "bar-her" : "bar-me"}" style="--h:${h}px;--d:-${i * 0.22}s"></span>`).join("")}
+          ${wave.map((h, i) => `<span class="voice-bar ${i < half ? "bar-her" : "bar-me"}" style="--h:${num(h)}px;--d:-${i * 0.22}s"></span>`).join("")}
         </div>
         <div class="stat-row">
-          ${statChip("Её голосовые", count(screen.herMin, " мин"), "tone-her")}
-          ${statChip("Мои голосовые", count(screen.meMin, " мин"), "tone-me")}
-          ${statChip("Самое длинное", count(screen.longestMin, " мин"), "tone-both")}
+          ${statChip("Её голосовые", count(v.herMinutes, " мин"), "tone-her")}
+          ${statChip("Мои голосовые", count(v.meMinutes, " мин"), "tone-me")}
+          ${v.longest > 0 ? statChip("Самое длинное", count(v.longest, " мин"), "tone-both") : ""}
         </div>
       </div>
     `;
   }
 
-  function orbsMarkup(screen, withLine) {
-    const line = withLine
-      ? `<svg class="orbs-line" viewBox="0 0 320 240" preserveAspectRatio="none" aria-hidden="true"><polyline points="${screen.orbs.map((o) => `${o.x * 3.2},${o.y * 2.4}`).join(" ")}" /></svg>`
+  function circlesMarkup(screen, stats) {
+    const c = stats.circles;
+    if (c.total <= 0) return emptyMarkup("Кружочков в данных пока нет.");
+    const orbs = Array.isArray(screen.orbs) && screen.orbs.length
+      ? screen.orbs
+      : [{ x: 50, y: 50, size: 64 }];
+    const recordChips = c.record
+      ? `
+        ${statChip("Рекорд подряд", count(c.record.count), "tone-both")}
+        ${statChip("Дата рекорда", `${esc(c.record.date || "—")} <small>${esc(screen.dateNote || "")}</small>`, "tone-both")}
+        ${statChip("Длительность разговора", count(c.record.minutes, " мин"), "tone-both")}
+      `
       : "";
-    return `
-      <div class="orbs-scene">
-        ${line}
-        ${screen.orbs.map((o) => `<span class="mini-orb" style="left:${o.x}%;top:${o.y}%;width:${o.size}px;height:${o.size}px"></span>`).join("")}
-      </div>
-    `;
-  }
-
-  function circlesMarkup(screen) {
     return `
       <div class="viz-wrap">
         <div class="circles-center">
-          <span class="circles-total">${count(screen.total)}</span>
+          <span class="circles-total">${count(c.total)}</span>
           <span class="circles-caption">кружочков вместе</span>
         </div>
-        ${orbsMarkup(screen, false)}
-        <div class="stat-row">
-          ${statChip("Её кружочки", count(screen.her), "tone-her")}
-          ${statChip("Мои кружочки", count(screen.me), "tone-me")}
-          ${statChip("Общая длительность", count(screen.durationMin, " мин"), "tone-both")}
-          ${statChip("Самый активный день", `${screen.activeDay} <small>${screen.activeDayNote}</small>`, "tone-both")}
+        <div class="orbs-scene" aria-hidden="true">
+          ${orbs.map((o) => `<span class="mini-orb" style="left:${num(o.x)}%;top:${num(o.y)}%;width:${num(o.size)}px;height:${num(o.size)}px"></span>`).join("")}
         </div>
-      </div>
-    `;
-  }
-
-  function recordMarkup(screen) {
-    return `
-      <div class="viz-wrap">
-        ${orbsMarkup(screen, true)}
-        <div class="record-stats">
-          <div class="record-main">
-            <span class="record-value">${count(screen.max)}</span>
-            <span class="record-label">кружочков подряд</span>
-          </div>
-          <div class="stat-row">
-            ${statChip("Дата рекорда", `${screen.date} <small>${screen.dateNote}</small>`, "tone-both")}
-            ${statChip("Длительность разговора", count(screen.durationMin, " мин"), "tone-both")}
-          </div>
+        <div class="stat-row">
+          ${statChip("Её кружочки", count(c.herCount), "tone-her")}
+          ${statChip("Мои кружочки", count(c.meCount), "tone-me")}
+          ${statChip("Общая длительность", count(c.minutes, " мин"), "tone-both")}
+          ${c.activeDay ? statChip("Самый активный день", `${esc(c.activeDay)} <small>${esc(screen.dateNote || "")}</small>`, "tone-both") : ""}
+          ${recordChips}
         </div>
       </div>
     `;
@@ -421,16 +634,19 @@
     return d;
   }
 
-  function activeDayMarkup(screen) {
+  function activeDayMarkup(screen, stats) {
+    if (stats.activeDay.messages <= 0) return emptyMarkup("Данных о самом активном дне пока нет.");
+    const points = (Array.isArray(screen.points) && screen.points.length > 1 ? screen.points : [20, 50, 35, 70]).map(num);
     const W = 320;
     const H = 180;
     const base = 158;
-    const pts = screen.points.map((v, i) => ({
-      x: 14 + i * ((W - 28) / (screen.points.length - 1)),
+    const pts = points.map((v, i) => ({
+      x: 14 + i * ((W - 28) / (points.length - 1)),
       y: base - (v / 100) * 128
     }));
-    const peakIndex = screen.points.indexOf(Math.max(...screen.points));
+    const peakIndex = points.indexOf(Math.max(...points));
     const peak = pts[peakIndex];
+    const ratio = ratioText(stats.activeDay.ratio);
     return `
       <div class="viz-wrap">
         <div class="curve-wrap">
@@ -440,31 +656,41 @@
             <circle class="curve-peak" cx="${peak.x}" cy="${peak.y}" r="6" />
           </svg>
           <div class="curve-labels" aria-hidden="true">
-            ${screen.labels.map((label) => `<span>${label}</span>`).join("")}
+            ${(screen.labels || []).map((label) => `<span>${esc(label)}</span>`).join("")}
           </div>
         </div>
         <div class="stat-row">
-          ${statChip("Дата", `${screen.date} <small>${screen.dateNote}</small>`, "tone-both")}
-          ${statChip("Сообщений за день", count(screen.messages), "tone-both")}
-          ${statChip("Самый активный час", `${screen.peakHour} <small>${screen.peakNote}</small>`, "tone-both")}
+          ${stats.activeDay.date ? statChip("Дата", `${esc(stats.activeDay.date)} <small>${esc(screen.dateNote || "")}</small>`, "tone-both") : ""}
+          ${statChip("Сообщений за день", count(stats.activeDay.messages), "tone-both")}
+          ${stats.avgPerDay > 0 ? statChip("Обычный день", count(stats.avgPerDay), "tone-both") : ""}
+          ${ratio ? statChip("Больше обычного", `<span class="count">${ratio}×</span>`, "tone-both") : ""}
         </div>
       </div>
     `;
   }
 
-  function weekdayMarkup(screen) {
+  function weekdayMarkup(screen, stats) {
+    if (!stats.weekday.length || stats.weekdayMax <= 0) return emptyMarkup("Данных по дням недели пока нет.");
+    const peaks = stats.weekdayPeaks;
+    const note = peaks.length === 1
+      ? `Самый активный · ${esc(peaks[0].label)} · ${peaks[0].total}`
+      : `Поровну в нескольких днях · по ${stats.weekdayMax}`;
     return `
       <div class="viz-wrap">
         <div class="week-chart" aria-label="Активность по дням недели">
-          ${screen.days.map((day, i) => `
-            <div class="week-col ${i === screen.peakIndex ? "is-peak" : ""}">
-              ${i === screen.peakIndex ? `<span class="week-value">${count(day.value)}</span>` : ""}
-              <span class="week-bar" style="--h:${day.height}%;--i:${i}"></span>
-              <span class="week-label">${day.label}</span>
-            </div>
-          `).join("")}
+          ${stats.weekday.map((day, i) => {
+            const isPeak = day.total === stats.weekdayMax;
+            const h = Math.round((day.total / stats.weekdayMax) * 100);
+            return `
+              <div class="week-col ${isPeak ? "is-peak" : ""}">
+                ${isPeak ? `<span class="week-value">${count(day.total)}</span>` : ""}
+                <span class="week-bar" style="--h:${Math.max(h, 6)}%;--i:${i}"></span>
+                <span class="week-label">${esc(day.label)}</span>
+              </div>
+            `;
+          }).join("")}
         </div>
-        <p class="week-note">Самый активный · ${screen.days[screen.peakIndex].label} · ${count(screen.days[screen.peakIndex].value)}</p>
+        <p class="week-note">${note}</p>
       </div>
     `;
   }
@@ -472,12 +698,15 @@
   function arcCircle(arc, color, width, opacity) {
     const R = 84;
     const C = 2 * Math.PI * R;
-    const len = (arc.sweep / 360) * C;
-    const off = -(arc.from / 360) * C;
-    return `<circle cx="110" cy="110" r="${R}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" opacity="${opacity}" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${off}" transform="rotate(-90 110 110)"><animate attributeName="stroke-dashoffset" values="${off + C * 0.25};${off}" dur="900ms" fill="freeze" /></circle>`;
+    const from = num(arc && arc.from);
+    const sweep = Math.max(0, Math.min(360, num(arc && arc.sweep)));
+    const len = (sweep / 360) * C;
+    const off = -(from / 360) * C;
+    return `<circle cx="110" cy="110" r="${R}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" opacity="${opacity}" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${off}" transform="rotate(-90 110 110)"></circle>`;
   }
 
-  function timeMarkup(screen) {
+  function timeMarkup(screen, stats) {
+    const arcs = screen.arcs || {};
     let ticks = "";
     for (let i = 0; i < 12; i++) {
       const angle = (i * 30 * Math.PI) / 180;
@@ -487,6 +716,22 @@
       const y2 = 110 - Math.cos(angle) * 72;
       ticks += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" />`;
     }
+    const hasHourly = stats.hourly.total > 0;
+    const hourBars = hasHourly
+      ? `
+        <div class="hour-bars-wrap">
+          <div class="hour-bars" aria-hidden="true">
+            ${stats.hourly.combined.map((v, h) => {
+              const heightPct = stats.hourly.max > 0 ? Math.round((v / stats.hourly.max) * 100) : 0;
+              const isPeak = v === stats.hourly.max;
+              return `<span class="hour-bar ${stats.hourly.her[h] >= stats.hourly.me[h] ? "bar-her" : "bar-me"} ${isPeak ? "is-peak" : ""}" style="--h:${Math.max(heightPct, 3)}%"></span>`;
+            }).join("")}
+          </div>
+          <div class="hour-labels" aria-hidden="true"><span>00</span><span>04</span><span>08</span><span>12</span><span>16</span><span>20</span><span>24</span></div>
+          <p class="hour-note">${esc(stats.timezone ? "Часовой пояс: " + stats.timezone : "Часовой пояс не указан")}</p>
+        </div>
+      `
+      : "";
     return `
       <div class="viz-wrap time-scene">
         <div class="stars-scene" aria-hidden="true"><span>✦</span><span>✦</span><span>✦</span></div>
@@ -494,12 +739,12 @@
           <svg class="time-dial" viewBox="0 0 220 220" aria-hidden="true">
             <circle class="dial-face" cx="110" cy="110" r="98" />
             <g class="dial-ticks">${ticks}</g>
-            ${arcCircle(screen.arcs.her, "#36B9AE", 10, 0.75)}
-            ${arcCircle(screen.arcs.me, "#A88BEF", 10, 0.8)}
-            ${arcCircle(screen.arcs.both, "#FFFFFF", 13, 0.95)}
+            ${arcCircle(arcs.her, "#36B9AE", 10, 0.75)}
+            ${arcCircle(arcs.me, "#A88BEF", 10, 0.8)}
+            ${arcCircle(arcs.both, "#FFFFFF", 13, 0.95)}
           </svg>
           <div class="time-center">
-            <span class="time-center-value">${screen.overlapHour}</span>
+            <span class="time-center-value">${stats.overlapHour !== null ? hourLabel(stats.overlapHour) : "—"}</span>
             <span class="time-center-label">мы оба онлайн</span>
           </div>
         </div>
@@ -508,25 +753,36 @@
           <span><i class="legend-me"></i>Я</span>
           <span><i class="legend-both"></i>Вместе</span>
         </div>
+        ${hourBars}
         <div class="stat-row">
-          ${statChip("После полуночи", count(screen.nightCount), "tone-both")}
-          ${statChip("Ночной пик", `${screen.nightPeak} <small>${screen.nightNote}</small>`, "tone-both")}
+          ${hasHourly ? statChip("После полуночи", count(stats.nightCount), "tone-both") : ""}
+          ${stats.nightPeakHour !== null ? statChip("Ночной пик", hourLabel(stats.nightPeakHour), "tone-both") : ""}
         </div>
       </div>
     `;
   }
 
-  function wordsMarkup(screen) {
-    const word = (w, cls) => `<span class="cloud-word ${cls}" style="left:${w.x}%;top:${w.y}%;font-size:${w.size}px">${w.text}</span>`;
+  function wordsMarkup(screen, stats) {
+    const w = stats.words;
+    if (!w.her.length && !w.me.length && !w.common.length) return emptyMarkup("Словаря пока нет в данных.");
+    const word = (item, cls) => {
+      const pos = item.pos || {};
+      return `<span class="cloud-word ${cls}" style="left:${num(pos.x)}%;top:${num(pos.y)}%;font-size:${w.size(item.count)}px" title="${item.count}">${esc(item.text)}</span>`;
+    };
+    const withPos = (list, positions) =>
+      list.map((item, i) => ({ ...item, pos: positions[i] || positions[positions.length - 1] || { x: 50, y: 50 } }));
+    const herPos = [{ x: 16, y: 30 }, { x: 10, y: 52 }, { x: 20, y: 72 }];
+    const mePos = [{ x: 84, y: 30 }, { x: 90, y: 52 }, { x: 80, y: 72 }];
+    const commonPos = [{ x: 50, y: 40 }, { x: 38, y: 58 }, { x: 63, y: 59 }];
     return `
       <div class="viz-wrap">
         <div class="word-cloud" aria-label="Частые слова">
-          ${screen.her.map((w) => word(w, "word-her")).join("")}
-          ${screen.me.map((w) => word(w, "word-me")).join("")}
-          ${screen.common.map((w) => word(w, "word-common")).join("")}
+          ${withPos(w.her, herPos).map((item) => word(item, "word-her")).join("")}
+          ${withPos(w.me, mePos).map((item) => word(item, "word-me")).join("")}
+          ${withPos(w.common, commonPos).map((item) => word(item, "word-common")).join("")}
         </div>
         <div class="stat-row">
-          ${statChip("Самая частая общая фраза", `${screen.commonPhrase.text} · ${count(screen.commonPhrase.count)}`, "tone-both")}
+          ${w.commonPhrase ? statChip("Самая частая общая фраза", `${esc(w.commonPhrase.text)} · ${count(w.commonPhrase.total)}`, "tone-both") : ""}
         </div>
         <div class="cloud-legend" aria-hidden="true">
           <span class="word-her">Она</span><span class="word-common">Мы оба</span><span class="word-me">Я</span>
@@ -535,110 +791,180 @@
     `;
   }
 
-  function emojiPanel(label, list, freq, tone) {
+  function emojiPanel(label, list, tone) {
+    const items = (Array.isArray(list) ? list : []).filter((e) => e && e.emoji);
     return `
       <div class="emoji-panel ${tone}">
-        <p class="emoji-panel-label">${label}</p>
-        <div class="emoji-list">
-          ${list.map((em) => `
-            <button class="emoji-btn" type="button" aria-pressed="false" aria-label="Эмодзи ${em}, частота ${freq}">
-              <span class="emoji-face">${em}</span><span class="emoji-freq">${freq}</span>
-            </button>
-          `).join("")}
-        </div>
+        <p class="emoji-panel-label">${esc(label)}</p>
+        ${items.length ? `
+          <div class="emoji-list">
+            ${items.map((item) => `
+              <button class="emoji-btn" type="button" aria-pressed="false" aria-label="Эмодзи ${esc(item.emoji)}, частота ${num(item.count)}">
+                <span class="emoji-face">${esc(item.emoji)}</span><span class="emoji-freq">${num(item.count)}</span>
+              </button>
+            `).join("")}
+          </div>
+        ` : `<p class="emoji-empty">Нет данных</p>`}
       </div>
     `;
   }
 
-  function emojiMarkup(screen) {
+  function emojiMarkup(screen, stats) {
+    const rawEmoji = data.raw.emoji || {};
+    if (!stats.emojiCommon && !rawEmoji.her && !rawEmoji.me) return emptyMarkup("Эмодзи в данных пока нет.");
     return `
       <div class="viz-wrap">
-        <div class="emoji-common">
-          <span class="emoji-common-face">${screen.common.emoji}</span>
-          <span class="emoji-common-text">наш любимый · ${count(screen.common.count)}</span>
-        </div>
+        ${stats.emojiCommon ? `
+          <div class="emoji-common">
+            <span class="emoji-common-face">${esc(stats.emojiCommon.emoji)}</span>
+            <span class="emoji-common-text">наш любимый · ${count(stats.emojiCommon.count)}</span>
+          </div>
+        ` : ""}
         <div class="emoji-panels">
-          ${emojiPanel("Она", screen.herTop, screen.freq, "panel-her")}
-          ${emojiPanel("Я", screen.meTop, screen.freq, "panel-me")}
+          ${emojiPanel("Она", rawEmoji.her, "panel-her")}
+          ${emojiPanel("Я", rawEmoji.me, "panel-me")}
         </div>
-        <div class="stat-row">
-          ${statChip("Частая комбинация", `${screen.combo.text} · ${count(screen.combo.count)}`, "tone-both")}
-        </div>
+        ${rawEmoji.combo && rawEmoji.combo.text ? `
+          <div class="stat-row">
+            ${statChip("Частая комбинация", `${esc(rawEmoji.combo.text)} · ${count(rawEmoji.combo.count)}`, "tone-both")}
+          </div>
+        ` : ""}
       </div>
     `;
   }
 
-  function phrasesBothMarkup(screen) {
+  function phrasesMarkup(screen, stats) {
+    if (!stats.phrases.length) return emptyMarkup("Общих фраз в данных пока нет.");
     return `
       <div class="viz-wrap phrases-both">
-        ${screen.phrases.map((phrase, i) => `
+        ${stats.phrases.map((phrase, i) => `
           <div class="merge-row" style="--r:${i === 1 ? "-2deg" : i === 2 ? "1.5deg" : "-0.5deg"}">
             <span class="merge-side side-her">${count(phrase.her)}</span>
-            <span class="merge-center">${phrase.text}</span>
+            <span class="merge-center">${esc(phrase.text)}</span>
             <span class="merge-side side-me">${count(phrase.me)}</span>
           </div>
         `).join("")}
-        <p class="phrases-note">Слева её число, справа моё · демо</p>
+        <p class="phrases-note">Слева её число, справа моё</p>
       </div>
     `;
   }
 
-  function roleCard(person, role, label) {
-    return `
-      <article class="role-card ${person}">
-        <span class="role-icon">${role.icon}</span>
-        <span class="role-person">${label}</span>
-        <h3 class="role-title">${role.title}</h3>
-        <p class="role-text">${role.text}</p>
-        <p class="role-metric">${count(role.metric, role.metricSuffix)}</p>
-      </article>
-    `;
-  }
+  /* ---------- Викторина ---------- */
 
-  function rolesMarkup(screen) {
-    return `
-      <div class="viz-wrap">
-        <div class="roles-grid">
-          ${roleCard("her", screen.roles.her, "Она")}
-          ${roleCard("me", screen.roles.me, "Я")}
+  function quizMarkup(questions) {
+    if (!questions.length) {
+      return `<div class="game-card"><p class="game-result-text">Вопросов пока нет: не хватает данных.</p><p class="game-note">Викторина появится после анализа переписки.</p></div>`;
+    }
+    if (quizFinished) {
+      return `
+        <div class="game-card game-result">
+          <p class="game-score">${quizScore} из ${questions.length}</p>
+          <p class="game-result-text">Верных ответов</p>
+          <div class="game-actions">
+            <button class="game-button ghost" type="button" id="quiz-replay">Пройти ещё раз</button>
+            <button class="game-button primary" type="button" id="quiz-finish">Дальше →</button>
+          </div>
         </div>
-        <p class="roles-note">Звания шутливые и появятся по итогам настоящего анализа</p>
+      `;
+    }
+    const q = questions[quizStep];
+    const answered = quizAnswered !== null;
+    const chosen = answered ? q.options[quizAnswered] : null;
+    const isCorrect = answered && chosen === q.correct;
+    return `
+      <div class="game-card">
+        <p class="game-progress" aria-hidden="true">
+          ${questions.map((_, i) => `<span class="${i <= quizStep ? "is-on" : ""}"></span>`).join("")}
+        </p>
+        <p class="game-quote quiz-question">${esc(q.question)}</p>
+        <div class="quiz-options">
+          ${q.options.map((opt, i) => `
+            <button class="game-answer quiz-option ${answered && opt === q.correct ? "is-correct" : ""} ${answered && i === quizAnswered && !isCorrect ? "is-wrong" : ""}" type="button" data-index="${i}" ${answered ? "disabled" : ""}>${esc(opt)}</button>
+          `).join("")}
+        </div>
+        ${answered ? `
+          <p class="game-feedback ${isCorrect ? "is-ok" : "is-miss"}">${isCorrect ? "Верно!" : "Не совсем."} Правильный ответ: ${esc(q.correct)}.</p>
+          <button class="game-button primary" type="button" id="quiz-next">${quizStep === questions.length - 1 ? "Результат →" : "Следующий вопрос →"}</button>
+        ` : `<p class="game-hint">Выберите один вариант</p>`}
       </div>
     `;
   }
 
-  function battleMarkup(screen) {
-    return `
-      <div class="viz-wrap battle-list">
-        ${screen.rows.map((row) => {
-          const winner = row.her > row.me ? "Она" : row.me > row.her ? "Я" : "Ничья";
-          const share = Math.round((row.her / (row.her + row.me)) * 100);
-          return `
-            <div class="battle-row">
-              <span class="battle-bar-wrap"><span class="battle-bar bar-her" style="width:${share}%"></span></span>
-              <span class="battle-center">
-                <span class="battle-label">${row.label}</span>
-                <span class="battle-result">${winner} · ${row.her} : ${row.me}</span>
-              </span>
-              <span class="battle-bar-wrap"><span class="battle-bar bar-me" style="width:${100 - share}%"></span></span>
-            </div>
-          `;
-        }).join("")}
-        <p class="battle-note">Общего победителя нет: у каждого свои сильные стороны</p>
-      </div>
-    `;
+  function renderQuiz() {
+    const area = document.getElementById("quiz-area");
+    if (!area) return;
+    const stats = computeStats(data.raw);
+    const questions = buildQuiz(data.raw, stats);
+    area.innerHTML = quizMarkup(questions);
+
+    area.querySelectorAll(".quiz-option").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (quizAnswered !== null) return;
+        quizAnswered = Number(btn.dataset.index);
+        if (questions[quizStep] && questions[quizStep].options[quizAnswered] === questions[quizStep].correct) {
+          quizScore += 1;
+        }
+        renderQuiz();
+      });
+    });
+
+    const nextBtn = document.getElementById("quiz-next");
+    if (nextBtn) nextBtn.addEventListener("click", () => {
+      if (quizStep === questions.length - 1) {
+        quizFinished = true;
+      } else {
+        quizStep += 1;
+        quizAnswered = null;
+      }
+      renderQuiz();
+    });
+
+    const replayBtn = document.getElementById("quiz-replay");
+    if (replayBtn) replayBtn.addEventListener("click", () => {
+      quizStep = 0;
+      quizAnswered = null;
+      quizScore = 0;
+      quizFinished = false;
+      renderQuiz();
+    });
+
+    const finishBtn = document.getElementById("quiz-finish");
+    if (finishBtn) finishBtn.addEventListener("click", goNext);
+  }
+
+  function quizScreenMarkup() {
+    return `<div class="viz-wrap"><div id="quiz-area" class="game-area"></div></div>`;
   }
 
   /* ---------- Игра «Угадай автора» ---------- */
 
-  const authorNames = { her: "она", me: "ты" };
+  function gameQuotes() {
+    const list = data.raw && Array.isArray(data.raw.gameQuotes) ? data.raw.gameQuotes : [];
+    return list
+      .filter((q) => q && q.text && (q.author === "her" || q.author === "me"))
+      .map((q) => ({ text: String(q.text), author: q.author }));
+  }
 
-  function gameMarkup(screen) {
+  function gameMarkup(quotes) {
+    if (!quotes.length) {
+      return `<div class="game-card"><p class="game-result-text">Фраз для игры пока нет.</p><p class="game-note">Здесь будут только одобренные цитаты.</p></div>`;
+    }
+    if (!gameStarted && !gameFinished) {
+      return `
+        <div class="game-card">
+          <p class="game-badge">${esc(data.demoLabel)}</p>
+          <p class="game-quote">Угадай автора</p>
+          <p class="game-rules">${esc((data.raw && data.raw.gameRules) || "")}</p>
+          <button class="game-button primary" type="button" id="game-start">Начать игру</button>
+          <p class="game-hint">Или нажмите «Дальше», чтобы пропустить</p>
+        </div>
+      `;
+    }
     if (gameFinished) {
       return `
         <div class="game-card game-result">
-          <p class="game-badge">Демо</p>
-          <p class="game-score">${gameScore} из ${screen.quotes.length}</p>
+          <p class="game-badge">${esc(data.demoLabel)}</p>
+          <p class="game-score">${gameScore} из ${quotes.length}</p>
           <p class="game-result-text">Верных ответов</p>
           <div class="game-actions">
             <button class="game-button ghost" type="button" id="game-replay">Играть ещё раз</button>
@@ -649,23 +975,24 @@
       `;
     }
 
-    const quote = screen.quotes[gameStep];
+    const safeStep = Math.min(gameStep, quotes.length - 1);
+    const quote = quotes[safeStep];
     const answered = gameAnswered !== null;
     const isCorrect = answered && gameAnswered === quote.author;
     return `
       <div class="game-card">
-        <p class="game-badge">Демо</p>
+        <p class="game-badge">${esc(data.demoLabel)}</p>
         <p class="game-progress" aria-hidden="true">
-          ${screen.quotes.map((_, i) => `<span class="${i <= gameStep ? "is-on" : ""}"></span>`).join("")}
+          ${quotes.map((_, i) => `<span class="${i <= safeStep ? "is-on" : ""}"></span>`).join("")}
         </p>
-        <p class="game-quote">«${quote.text}»</p>
+        <p class="game-quote">«${esc(quote.text)}»</p>
         <div class="game-answers">
           <button class="game-answer answer-me ${answered && quote.author === "me" ? "is-correct" : ""} ${answered && gameAnswered === "me" && !isCorrect ? "is-wrong" : ""}" type="button" data-author="me" ${answered ? "disabled" : ""}>Я</button>
           <button class="game-answer answer-her ${answered && quote.author === "her" ? "is-correct" : ""} ${answered && gameAnswered === "her" && !isCorrect ? "is-wrong" : ""}" type="button" data-author="her" ${answered ? "disabled" : ""}>Она</button>
         </div>
         ${answered ? `
           <p class="game-feedback ${isCorrect ? "is-ok" : "is-miss"}">${isCorrect ? "Верно!" : "Не совсем."} ${quote.author === "me" ? "Это написал ты." : "Это написала она."}</p>
-          <button class="game-button primary" type="button" id="game-next">${gameStep === screen.quotes.length - 1 ? "Результат →" : "Следующая фраза →"}</button>
+          <button class="game-button primary" type="button" id="game-next">${safeStep === quotes.length - 1 ? "Результат →" : "Следующая фраза →"}</button>
         ` : `<p class="game-hint">Кто это мог написать?</p>`}
       </div>
     `;
@@ -674,21 +1001,28 @@
   function renderGame() {
     const area = document.getElementById("game-area");
     if (!area) return;
-    const screen = data.screens[screenIndex];
-    area.innerHTML = gameMarkup(screen);
+    const quotes = gameQuotes();
+    area.innerHTML = gameMarkup(quotes);
+
+    const startBtn = document.getElementById("game-start");
+    if (startBtn) startBtn.addEventListener("click", () => {
+      gameStarted = true;
+      renderGame();
+    });
 
     area.querySelectorAll(".game-answer").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (gameAnswered !== null) return;
         gameAnswered = btn.dataset.author;
-        if (gameAnswered === screen.quotes[gameStep].author) gameScore += 1;
+        const current = quotes[Math.min(gameStep, quotes.length - 1)];
+        if (current && gameAnswered === current.author) gameScore += 1;
         renderGame();
       });
     });
 
     const nextBtn = document.getElementById("game-next");
     if (nextBtn) nextBtn.addEventListener("click", () => {
-      if (gameStep === screen.quotes.length - 1) {
+      if (gameStep >= quotes.length - 1) {
         gameFinished = true;
       } else {
         gameStep += 1;
@@ -698,102 +1032,138 @@
     });
 
     const replayBtn = document.getElementById("game-replay");
-    if (replayBtn) replayBtn.addEventListener("click", resetGame);
+    if (replayBtn) replayBtn.addEventListener("click", () => {
+      gameStep = 0;
+      gameAnswered = null;
+      gameScore = 0;
+      gameFinished = false;
+      gameStarted = true;
+      renderGame();
+    });
 
     const finishBtn = document.getElementById("game-finish");
     if (finishBtn) finishBtn.addEventListener("click", goNext);
-  }
-
-  function resetGame() {
-    gameStep = 0;
-    gameAnswered = null;
-    gameScore = 0;
-    gameFinished = false;
-    renderGame();
   }
 
   function gameScreenMarkup() {
     return `<div class="viz-wrap"><div id="game-area" class="game-area"></div></div>`;
   }
 
-  /* ---------- Совпадения и коллаж ---------- */
+  /* ---------- Коллаж и финал ---------- */
 
-  function matchesMarkup(screen) {
-    return `
-      <div class="viz-wrap">
-        <div class="venn" aria-label="Общие и личные темы">
-          <div class="venn-circle circle-her" aria-hidden="true"></div>
-          <div class="venn-circle circle-me" aria-hidden="true"></div>
-          <div class="venn-center">
-            ${screen.common.map((item) => `<span class="venn-item both">${item}</span>`).join("")}
-          </div>
-          <div class="venn-side side-her">${screen.herOnly.map((item) => `<span class="venn-item">${item}</span>`).join("")}</div>
-          <div class="venn-side side-me">${screen.meOnly.map((item) => `<span class="venn-item">${item}</span>`).join("")}</div>
-        </div>
-        <p class="matches-note">${screen.note}</p>
-      </div>
-    `;
+  function collageCards(stats) {
+    const cards = [];
+    if (stats.totalMsg > 0) cards.push({ label: "Сообщений", value: stats.totalMsg, tone: "tone-mint" });
+    if (stats.voice.totalMinutes > 0) cards.push({ label: "Голосовых", value: stats.voice.totalMinutes, suffix: " мин", tone: "tone-lavender" });
+    if (stats.circles.total > 0) cards.push({ label: "Кружочков", value: stats.circles.total, tone: "tone-light" });
+    if (stats.activeDay.date) cards.push({ label: "Самый активный день", value: stats.activeDay.date, static: true, tone: "tone-dark" });
+    if (stats.overlapHour !== null) cards.push({ label: "Наше время", value: hourLabel(stats.overlapHour), static: true, tone: "tone-mint" });
+    if (stats.topPhrase) {
+      cards.push({
+        label: "Общая фраза",
+        value: `${stats.topPhrase.text} · ${stats.topPhrase.her + stats.topPhrase.me}`,
+        static: true,
+        tone: "tone-lavender"
+      });
+    }
+    if (stats.emojiCommon) {
+      cards.push({
+        label: "Любимый эмодзи",
+        value: stats.emojiCommon.emoji,
+        sub: `${stats.emojiCommon.count} использований`,
+        static: true,
+        wide: true,
+        tone: "tone-light"
+      });
+    }
+    if (stats.roles && stats.roles.her && stats.roles.me) {
+      cards.push({
+        label: "Наши звания",
+        value: `${stats.roles.her.icon || ""} и ${stats.roles.me.icon || ""}`.trim(),
+        sub: `${stats.roles.her.title || ""} · ${stats.roles.me.title || ""}`,
+        static: true,
+        wide: true,
+        tone: "tone-dark"
+      });
+    }
+    if (stats.matchTop && stats.matchTop.text) {
+      cards.push({
+        label: "Совпадение",
+        value: `${stats.matchTop.text} · ${num(stats.matchTop.count)}`,
+        static: true,
+        wide: true,
+        tone: "tone-mint"
+      });
+    }
+    return cards;
   }
 
-  function collageMarkup(screen) {
+  function collageMarkup(screen, stats) {
+    const cards = collageCards(stats);
+    if (!cards.length) {
+      return `
+        <div class="viz-wrap collage-wrap">
+          ${emptyMarkup("Данных для коллажа пока нет.")}
+          <button class="restart-button collage-restart" type="button">${esc(screen.restartLabel || "Посмотреть сначала")}</button>
+        </div>
+      `;
+    }
     return `
       <div class="viz-wrap collage-wrap">
         <div class="collage-grid">
-          ${screen.cards.map((card) => `
+          ${cards.map((card) => `
             <div class="collage-card ${card.tone} ${card.wide ? "is-wide" : ""}">
-              <span class="collage-label">${card.label}</span>
-              <span class="collage-value">${card.static ? card.value : count(card.value, card.suffix)}</span>
-              ${card.sub ? `<span class="collage-sub">${card.sub}</span>` : ""}
+              <span class="collage-label">${esc(card.label)}</span>
+              <span class="collage-value">${card.static ? esc(card.value) : count(card.value, card.suffix)}</span>
+              ${card.sub ? `<span class="collage-sub">${esc(card.sub)}</span>` : ""}
             </div>
           `).join("")}
         </div>
-        <button class="restart-button collage-restart" type="button">${screen.restartLabel}</button>
+        <button class="restart-button collage-restart" type="button">${esc(screen.restartLabel || "Посмотреть сначала")}</button>
       </div>
     `;
   }
 
-  function visualMarkup(screen) {
+  function visualMarkup(screen, stats) {
     switch (screen.type) {
-      case "scale": return scaleMarkup(screen);
-      case "voice": return voiceMarkup(screen);
-      case "circles": return circlesMarkup(screen);
-      case "record": return recordMarkup(screen);
-      case "active-day": return activeDayMarkup(screen);
-      case "weekday": return weekdayMarkup(screen);
-      case "time": return timeMarkup(screen);
-      case "words": return wordsMarkup(screen);
-      case "emoji": return emojiMarkup(screen);
-      case "phrases-both": return phrasesBothMarkup(screen);
-      case "roles": return rolesMarkup(screen);
-      case "battle": return battleMarkup(screen);
-      case "game": return gameScreenMarkup(screen);
-      case "matches": return matchesMarkup(screen);
-      case "collage": return collageMarkup(screen);
-      default: return "";
+      case "scale": return scaleMarkup(screen, stats);
+      case "battle": return battleMarkup(screen, stats);
+      case "voice": return voiceMarkup(screen, stats);
+      case "circles": return circlesMarkup(screen, stats);
+      case "active-day": return activeDayMarkup(screen, stats);
+      case "weekday": return weekdayMarkup(screen, stats);
+      case "time": return timeMarkup(screen, stats);
+      case "words": return wordsMarkup(screen, stats);
+      case "emoji": return emojiMarkup(screen, stats);
+      case "phrases-both": return phrasesMarkup(screen, stats);
+      case "quiz": return quizScreenMarkup();
+      case "game": return gameScreenMarkup();
+      case "collage": return collageMarkup(screen, stats);
+      default: return emptyMarkup();
     }
   }
 
-  function storyMarkup(screen, index, direction) {
+  function storyMarkup(screen, index, direction, stats) {
     const number = String(index + 1).padStart(2, "0");
     const isLast = index === total - 1;
     return `
-      <section class="screen ${screen.style} story-shell ${direction === "prev" ? "enter-left" : "enter-right"}" aria-label="${screen.title}">
+      <section class="screen ${esc(screen.style)} story-shell ${direction === "prev" ? "enter-left" : "enter-right"}" aria-label="${esc(screen.title)}">
         <header class="progress-row" aria-label="Экран ${number} из ${total}">
           <div class="progress-track" aria-hidden="true">
             <div class="progress-fill" style="width:${((index + 1) / total) * 100}%"></div>
           </div>
-          <div class="screen-number">${number} / ${total}</div>
+          <div class="screen-number">${number} / ${total}${data.demo ? `<span class="demo-micro">${esc(data.demoLabel)}</span>` : ""}</div>
         </header>
 
         <div class="story-content">
           <div class="story-heading-wrap">
-            <div class="owner">${screen.owner}</div>
-            <h2 class="story-heading">${screen.title}</h2>
-            ${screen.subtitle ? `<p class="story-subtitle">${screen.subtitle}</p>` : ""}
+            <div class="owner">${esc(screen.owner)}</div>
+            <h2 class="story-heading">${esc(screen.title)}</h2>
+            ${screen.subtitle ? `<p class="story-subtitle">${esc(screen.subtitle)}</p>` : ""}
           </div>
 
           <div class="story-stage stage-single">
-            ${visualMarkup(screen)}
+            ${visualMarkup(screen, stats)}
           </div>
         </div>
 
@@ -805,9 +1175,20 @@
     `;
   }
 
+  function realNames() {
+    const names = data.intro && Array.isArray(data.intro.names) ? data.intro.names : [];
+    const clean = names.map((n) => String(n || "").trim());
+    if (clean.length < 2 || clean.some((n) => !n || n === "Имя")) return null;
+    return clean;
+  }
+
   function finalMarkup() {
+    const fin = data.final || {};
+    const names = realNames();
+    const photo = fin.photo ? String(fin.photo).trim() : "";
+    const message = fin.message ? String(fin.message).trim() : "";
     return `
-      <section class="screen final-screen enter-right" aria-label="${data.final.title}">
+      <section class="screen final-screen enter-right" aria-label="${esc(fin.title)}">
         <div class="cover-decor" aria-hidden="true">
           <span class="glow glow-a"></span>
           <span class="glow glow-c"></span>
@@ -818,16 +1199,19 @@
         <div class="final-inner">
           <div class="final-copy">
             <p class="top-mark static" aria-hidden="true"></p>
-            <h1 class="final-title">${data.final.title}</h1>
-            <p class="final-subtitle">${data.final.subtitle}</p>
+            ${photo ? `<img class="final-photo" src="${esc(photo)}" alt="Наша фотография">` : ""}
+            <h1 class="final-title">${esc(fin.title)}</h1>
+            ${names ? `<p class="final-names"><span class="name-her">${esc(names[0])}</span><span class="intro-names-heart" aria-hidden="true">♥</span><span class="name-me">${esc(names[1])}</span></p>` : ""}
+            ${message ? `<p class="final-message">${esc(message)}</p>` : ""}
+            <p class="final-subtitle">${esc(fin.subtitle)}</p>
           </div>
-          <button class="restart-button" type="button">${data.final.restartButton}</button>
+          <button class="restart-button" type="button">${esc(fin.restartButton)}</button>
         </div>
       </section>
     `;
   }
 
-  /* ---------- События ---------- */
+  /* ---------- События и навигация ---------- */
 
   function bindScreenEvents() {
     const introButton = document.getElementById("intro-heart");
@@ -853,18 +1237,12 @@
 
   function renderStory(direction) {
     const screen = data.screens[screenIndex];
-    if (screen.type === "game") resetGameState();
-    app.innerHTML = storyMarkup(screen, screenIndex, direction);
+    const stats = computeStats(data.raw);
+    app.innerHTML = storyMarkup(screen, screenIndex, direction, stats);
     bindScreenEvents();
     animateCounts(app);
     if (screen.type === "game") renderGame();
-  }
-
-  function resetGameState() {
-    gameStep = 0;
-    gameAnswered = null;
-    gameScore = 0;
-    gameFinished = false;
+    if (screen.type === "quiz") renderQuiz();
   }
 
   function goNext() {
@@ -902,6 +1280,8 @@
     introHolding = false;
     introDone = false;
     introLastTs = 0;
+    if (introRaf) cancelAnimationFrame(introRaf);
+    introRaf = null;
     app.innerHTML = introMarkup();
     bindScreenEvents();
     transitionLocked = false;
