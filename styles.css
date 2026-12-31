@@ -2597,6 +2597,30 @@ button:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
   min-height: 0;
 }
 
+/* Высокий контент: без переполнения вверх через центрирование */
+
+.moments-wrap,
+.circles-wrap,
+.collage-wrap {
+  justify-content: flex-start;
+}
+
+.moments-wrap > *:first-child,
+.circles-wrap > *:first-child,
+.collage-wrap > *:first-child {
+  margin-top: auto;
+}
+
+.moments-wrap > *:last-child,
+.circles-wrap > *:last-child,
+.collage-wrap > *:last-child {
+  margin-bottom: auto;
+}
+
+.time-scene { justify-content: flex-start; }
+.time-dial-wrap { margin-top: auto; }
+.time-scene .stat-row { margin-bottom: auto; }
+
 /* ---------- P0-доработка: доступность, контраст, моменты ---------- */
 
 .intro-skip {
@@ -2661,7 +2685,7 @@ button:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
 
 .moments-wrap {
   gap: 14px;
-  justify-content: center;
+  justify-content: flex-start;
 }
 
 .moment-card {
@@ -2727,4 +2751,91 @@ button:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
   .battle-num { min-width: 18px; font-size: 12px; }
   .battle-row { grid-template-columns: minmax(0, 1fr) 104px minmax(0, 1fr); }
   .moment-row { max-width: 94%; }
+}
+
+/* Активный день: столбики по часам */
+
+.day-chart {
+  width: 100%;
+  max-width: 560px;
+}
+
+.day-bars {
+  height: 210px;
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+}
+
+.day-cell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.day-peak-value {
+  height: 20px;
+  margin-bottom: 5px;
+  font-size: 14px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--lavender);
+  white-space: nowrap;
+}
+
+.day-peak-value.is-empty {
+  margin-bottom: 5px;
+}
+
+.day-bar {
+  width: 100%;
+  height: var(--h);
+  min-height: 2px;
+  border-radius: 5px 5px 2px 2px;
+  background: linear-gradient(to top, rgba(54, 185, 174, 0.9), rgba(129, 216, 208, 0.45));
+  transform-origin: bottom;
+  animation: barRise 650ms var(--ease) both;
+  animation-delay: calc(var(--i) * 24ms);
+}
+
+.day-bar.is-peak {
+  background: linear-gradient(to top, var(--lavender), var(--sky));
+  box-shadow: 0 0 16px rgba(168, 139, 239, 0.5);
+}
+
+.day-labels {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+
+@media (max-height: 740px) {
+  .day-bars { height: 160px; }
+}
+
+/* Словарь: слова у краёв привязаны к своей стороне и не вылезают за экран */
+
+@keyframes bobY {
+  to { transform: translateY(calc(-50% - 6px)); }
+}
+
+.word-her {
+  left: 4px;
+  transform: translateY(-50%);
+  animation: bobY 6s ease-in-out infinite alternate;
+}
+
+.word-me {
+  left: auto;
+  right: 4px;
+  transform: translateY(-50%);
+  animation: bobY 6s ease-in-out infinite alternate;
+  animation-delay: -2s;
 }

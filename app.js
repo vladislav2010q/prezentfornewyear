@@ -691,7 +691,7 @@
       `
       : "";
     return `
-      <div class="viz-wrap">
+      <div class="viz-wrap circles-wrap">
         <div class="circles-center">
           <span class="circles-total">${count(c.total)}</span>
           <span class="circles-caption">кружочков вместе</span>
@@ -725,41 +725,32 @@
 
   function activeDayMarkup(screen, stats) {
     if (stats.activeDay.messages <= 0) return emptyMarkup("Данных о самом активном дне пока нет.");
-    const hasHourly = Array.isArray(stats.activeDay.hourly) && stats.activeDay.hourly.some((v) => v > 0);
-    const values = hasHourly
-      ? stats.activeDay.hourly.map(num)
-      : (Array.isArray(screen.points) && screen.points.length > 1 ? screen.points.map(num) : [20, 50, 35, 70]);
-    const labels = hasHourly ? ["00", "06", "12", "18", "24"] : (screen.labels || []);
-    const W = 320;
-    const H = 180;
-    const base = 158;
+    const hasHourly = Array.isArray(stats.activeDay.hourly) && stats.activeDay.hourly.length === 24 && stats.activeDay.hourly.some((v) => v > 0);
+    if (!hasHourly) return emptyMarkup("Почасовых данных за этот день пока нет.");
+    const values = stats.activeDay.hourly.map(num);
     const maxV = Math.max(...values, 1);
-    const pts = values.map((v, i) => ({
-      x: 14 + i * ((W - 28) / (values.length - 1)),
-      y: base - (v / maxV) * 128
-    }));
     const peakIndex = values.indexOf(maxV);
-    const peak = pts[peakIndex];
     const ratio = ratioText(stats.activeDay.ratio);
+    const hourLabels = ["00", "03", "06", "09", "12", "15", "18", "21", "24"];
     return `
       <div class="viz-wrap">
-        <div class="curve-wrap">
-          <svg class="curve-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true">
-            <path class="curve-area" d="${smoothPath(pts)} L ${pts[pts.length - 1].x} ${base} L ${pts[0].x} ${base} Z" />
-            <path class="curve-line" pathLength="100" d="${smoothPath(pts)}" />
-            <circle class="curve-peak" cx="${peak.x}" cy="${peak.y}" r="6" />
-          </svg>
-          <div class="curve-labels" aria-hidden="true">
-            ${labels.map((label) => `<span>${esc(label)}</span>`).join("")}
+        <div class="day-chart">
+          <div class="day-bars" aria-hidden="true">
+            ${values.map((v, h) => `
+              <span class="day-cell">
+                ${h === peakIndex ? `<span class="day-peak-value">${v}</span>` : `<span class="day-peak-value is-empty"></span>`}
+                <span class="day-bar ${h === peakIndex ? "is-peak" : ""}" style="--h:${Math.max(Math.round((v / maxV) * 100), 2)}%;--i:${h}"></span>
+              </span>
+            `).join("")}
           </div>
-          ${hasHourly ? `<p class="curve-caption">Сообщения по часам в этот день · пик в ${hourLabel(peakIndex)} (${values[peakIndex]} сообщений)</p>` : ""}
+          <div class="day-labels" aria-hidden="true">${hourLabels.map((label) => `<span>${label}</span>`).join("")}</div>
+          <p class="curve-caption">Высота столбика — число сообщений за час · самый активный час — ${hourLabel(peakIndex)} (${values[peakIndex]} сообщений)</p>
         </div>
         <div class="stat-row">
           ${stats.activeDay.date ? statChip("Дата", `${esc(stats.activeDay.date)} <small>${esc(screen.dateNote || "")}</small>`, "tone-both") : ""}
           ${statChip("Сообщений за день", count(stats.activeDay.messages), "tone-both")}
           ${stats.avgPerDay > 0 ? statChip("Обычный день", count(stats.avgPerDay), "tone-both") : ""}
           ${ratio ? statChip("Больше обычного", `<span class="count">${ratio}×</span>`, "tone-both") : ""}
-          ${hasHourly ? statChip("Самый активный час", `${hourLabel(peakIndex)} · ${values[peakIndex]}`, "tone-both") : ""}
         </div>
       </div>
     `;
@@ -861,21 +852,21 @@
   function wordsMarkup(screen, stats) {
     const w = stats.words;
     if (!w.her.length && !w.me.length && !w.common.length) return emptyMarkup("Словаря пока нет в данных.");
-    const word = (item, cls) => {
-      const pos = item.pos || {};
-      return `<span class="cloud-word ${cls}" style="left:${num(pos.x)}%;top:${num(pos.y)}%;font-size:${w.size(item.count)}px" title="${item.count}">${esc(item.text)}</span>`;
-    };
-    const withPos = (list, positions) =>
-      list.map((item, i) => ({ ...item, pos: positions[i] || positions[positions.length - 1] || { x: 50, y: 50 } }));
-    const herPos = [{ x: 16, y: 30 }, { x: 10, y: 52 }, { x: 20, y: 72 }];
-    const mePos = [{ x: 84, y: 30 }, { x: 90, y: 52 }, { x: 80, y: 72 }];
-    const commonPos = [{ x: 50, y: 40 }, { x: 38, y: 58 }, { x: 63, y: 59 }];
+    const wordSide = (item) =>
+      `<span class="cloud-word ${item.cls}" style="top:${num(item.pos.y)}%;font-size:${w.size(item.count)}px" title="${item.count}">${esc(item.text)}</span>`;
+    const wordCommon = (item) =>
+      `<span class="cloud-word word-common" style="left:${num(item.pos.x)}%;top:${num(item.pos.y)}%;font-size:${w.size(item.count)}px" title="${item.count}">${esc(item.text)}</span>`;
+    const withPos = (list, positions, cls) =>
+      list.map((item, i) => ({ ...item, cls, pos: positions[i] || positions[positions.length - 1] || { x: 50, y: 50 } }));
+    const herPos = [{ y: 24 }, { y: 48 }, { y: 72 }];
+    const mePos = [{ y: 24 }, { y: 48 }, { y: 72 }];
+    const commonPos = [{ x: 50, y: 40 }, { x: 35, y: 62 }, { x: 65, y: 78 }];
     return `
       <div class="viz-wrap">
         <div class="word-cloud" aria-label="Частые слова">
-          ${withPos(w.her, herPos).map((item) => word(item, "word-her")).join("")}
-          ${withPos(w.me, mePos).map((item) => word(item, "word-me")).join("")}
-          ${withPos(w.common, commonPos).map((item) => word(item, "word-common")).join("")}
+          ${withPos(w.her, herPos, "word-her").map(wordSide).join("")}
+          ${withPos(w.me, mePos, "word-me").map(wordSide).join("")}
+          ${withPos(w.common, commonPos, "word-common").map(wordCommon).join("")}
         </div>
         <div class="stat-row">
           ${w.commonPhrase ? statChip("Самая частая общая фраза", `${esc(w.commonPhrase.text)} · ${count(w.commonPhrase.total)}`, "tone-both") : ""}
