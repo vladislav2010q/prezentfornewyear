@@ -338,38 +338,41 @@
         correct: winner === "Ничья" ? "Одинаково" : personName(winner === "Она" ? "her" : "me")
       });
     };
+    const numericQuestion = (question, correct, distractors) => {
+      if (!(correct > 0)) return;
+      let options = uniqueOptions([correct, ...distractors].filter((v) => Number.isFinite(v) && v > 0));
+      let extra = correct;
+      let guard = 0;
+      while (options.length < 3 && guard < 60) {
+        guard += 1;
+        extra += Math.max(1, Math.round(correct * 0.25));
+        if (!options.includes(extra)) options.push(extra);
+      }
+      if (options.length < 3) return;
+      questions.push({ question, options: options.slice(0, 3), correct });
+    };
+    const habitQuestion = (keyName, question) => {
+      const row = raw && raw.habits && raw.habits[keyName];
+      if (row) winnerQuestion(question, num(row.her), num(row.me));
+    };
+    const voiceRaw = (raw && raw.voice) || {};
+    const circlesRaw = (raw && raw.circles) || {};
 
     winnerQuestion("Кто отправил больше сообщений?", stats.herMsg, stats.meMsg);
+    numericQuestion("Сколько сообщений мы отправили вместе?", stats.totalMsg, [stats.herMsg, stats.meMsg]);
     winnerQuestion("Чьи голосовые длиннее в сумме?", stats.voice.herMinutes, stats.voice.meMinutes);
-    winnerQuestion("Кто отправил больше кружочков?", stats.circles.herCount, stats.circles.meCount);
+    numericQuestion("Сколько голосовых мы отправили вместе?", stats.voice.totalCount, [
+      num(voiceRaw.her && voiceRaw.her.count),
+      num(voiceRaw.me && voiceRaw.me.count)
+    ]);
+    habitQuestion("night", "Кто чаще пишет ночью?");
 
-    if (stats.totalMsg > 0) {
-      let options = uniqueOptions([stats.totalMsg, stats.herMsg, stats.meMsg]);
-      let extra = stats.totalMsg;
-      while (options.length < 3) {
-        extra += Math.max(stats.herMsg, stats.meMsg, 1);
-        if (!options.includes(extra)) options.push(extra);
-        else extra += 1;
-      }
+    const topDays = (raw && Array.isArray(raw.topDays) ? raw.topDays : []).filter((d) => d && d.date);
+    if (topDays.length >= 3) {
       questions.push({
-        question: "Сколько сообщений мы отправили вместе?",
-        options: options.slice(0, 3),
-        correct: stats.totalMsg
-      });
-    }
-
-    if (stats.activeDay.messages > 0) {
-      let options = uniqueOptions([stats.activeDay.messages, stats.avgPerDay, stats.totalMsg]);
-      let extra = stats.activeDay.messages;
-      while (options.length < 3) {
-        extra += Math.max(stats.avgPerDay, 1);
-        if (!options.includes(extra)) options.push(extra);
-        else extra += 1;
-      }
-      questions.push({
-        question: "Сколько сообщений было в самый активный день?",
-        options: options.slice(0, 3),
-        correct: stats.activeDay.messages
+        question: "В какой день было больше всего сообщений?",
+        options: [topDays[0].date, topDays[1].date, topDays[2].date],
+        correct: topDays[0].date
       });
     }
 
@@ -388,6 +391,81 @@
         });
       }
     }
+
+    numericQuestion(`Сколько сообщений отправила ${personName("her")}?`, stats.herMsg, [stats.meMsg, stats.totalMsg]);
+    numericQuestion("Сколько кружочков мы отправили вместе?", stats.circles.total, [stats.circles.herCount, stats.circles.meCount]);
+    winnerQuestion("Кто отправил больше кружочков?", stats.circles.herCount, stats.circles.meCount);
+    numericQuestion("Сколько сообщений мы написали после полуночи (с 00:00 до 05:59)?", stats.nightCount, [
+      stats.totalMsg - stats.nightCount,
+      stats.totalMsg
+    ]);
+
+    const topWordQuestion = (list, who, question) => {
+      const items = (Array.isArray(list) ? list : []).filter((w) => w && w.text);
+      if (items.length < 3) return;
+      const sorted = [...items].sort((a, b) => num(b.count) - num(a.count));
+      if (num(sorted[0].count) === num(sorted[1].count)) return;
+      questions.push({
+        question,
+        options: [sorted[0].text, sorted[1].text, sorted[2].text],
+        correct: sorted[0].text
+      });
+    };
+    topWordQuestion(stats.words && stats.words.her, "her", `Какое слово ${personName("her")} пишет чаще всего?`);
+
+    habitQuestion("laughter", "Кто чаще смеётся в сообщениях?");
+
+    if (stats.overlapHour !== null && stats.hourly.total > 0) {
+      const peak = stats.overlapHour;
+      const maxV = stats.hourly.combined[peak];
+      const ties = stats.hourly.combined.filter((v) => v === maxV).length;
+      if (ties === 1) {
+        questions.push({
+          question: "В какой час сообщений отправляется больше всего?",
+          options: [hourLabel(peak), hourLabel((peak + 1) % 24), hourLabel((peak + 7) % 24)],
+          correct: hourLabel(peak)
+        });
+      }
+    }
+
+    numericQuestion("Сколько сообщений было в самый активный день?", stats.activeDay.messages, [stats.avgPerDay, stats.totalMsg]);
+    numericQuestion("Сколько минут длилось самое длинное голосовое?", stats.voice.longest, [
+      num(voiceRaw.her && voiceRaw.her.longest),
+      num(voiceRaw.me && voiceRaw.me.longest)
+    ]);
+
+    const emojiRaw = (raw && raw.emoji) || {};
+    const emojiTotals = new Map();
+    [emojiRaw.her, emojiRaw.me].forEach((list) => {
+      (Array.isArray(list) ? list : []).forEach((item) => {
+        if (item && item.emoji) emojiTotals.set(item.emoji, (emojiTotals.get(item.emoji) || 0) + num(item.count));
+      });
+    });
+    const emojiSorted = [...emojiTotals.entries()].sort((a, b) => b[1] - a[1]);
+    if (emojiSorted.length >= 3 && emojiSorted[0][1] > emojiSorted[1][1]) {
+      questions.push({
+        question: "Какой эмодзи мы использовали чаще всего?",
+        options: [emojiSorted[0][0], emojiSorted[1][0], emojiSorted[2][0]],
+        correct: emojiSorted[0][0]
+      });
+    }
+
+    numericQuestion("Сколько минут суммарно длятся наши кружочки?", stats.circles.minutes, [
+      num(circlesRaw.her && circlesRaw.her.minutes),
+      num(circlesRaw.me && circlesRaw.me.minutes)
+    ]);
+    habitQuestion("short", "Кто чаще отвечает коротко?");
+
+    if (stats.circles.record) {
+      numericQuestion("Сколько кружочков было в нашей рекордной серии?", num(stats.circles.record.count), [
+        stats.circles.total,
+        stats.circles.herCount
+      ]);
+    }
+
+    topWordQuestion(stats.words && stats.words.me, "me", `Какое слово ${personName("me")} пишет чаще всего?`);
+    habitQuestion("first", "Кто чаще пишет первым за день?");
+    habitQuestion("emoji", "Кто чаще использует эмодзи в сообщениях?");
 
     if (stats.nightPeakHour !== null && stats.nightCount > 0) {
       const peak = stats.nightPeakHour;
@@ -416,7 +494,7 @@
       }
     });
 
-    return questions.slice(0, 7);
+    return questions.slice(0, 20);
   }
 
   function getQuizQuestions() {
