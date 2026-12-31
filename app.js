@@ -15,6 +15,7 @@
   let introProgress = 0;
   let introHolding = false;
   let introDone = false;
+  let introFast = false;
   let introRaf = null;
   let introLastTs = 0;
 
@@ -28,6 +29,7 @@
   let quizAnswered = null;
   let quizScore = 0;
   let quizFinished = false;
+  let quizCache = null;
 
   /* ---------- Утилиты и расчёты ---------- */
 
@@ -46,6 +48,29 @@
 
   function pad2(n) {
     return String(n).padStart(2, "0");
+  }
+
+  function personName(who) {
+    const names = (data.intro && data.intro.names) || [];
+    if (who === "her") return names[0] || "Она";
+    if (who === "me") return names[1] || "Я";
+    return "";
+  }
+
+  const MONTHS_RU = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+
+  function fmtRuDate(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ""));
+    if (!m) return "";
+    return `${Number(m[3])} ${MONTHS_RU[Number(m[2]) - 1]} ${m[1]}`;
+  }
+
+  function daysWord(n) {
+    const mod10 = n % 10;
+    const mod100 = n % 100;
+    if (mod10 === 1 && mod100 !== 11) return "день";
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "дня";
+    return "дней";
   }
 
   function hourLabel(h) {
@@ -163,6 +188,8 @@
     const avgPerDay = totalActiveDays > 0 ? totalMsg / totalActiveDays : 0;
     const activeDayMessages = num(r.activeDay && r.activeDay.messages);
     const activeDayRatio = avgPerDay > 0 && activeDayMessages > 0 ? activeDayMessages / avgPerDay : 0;
+    const activeHourly = arr24(r.activeDay && r.activeDay.hourly);
+    const activePeakHour = activeHourly.some((v) => v > 0) ? activeHourly.indexOf(Math.max(...activeHourly)) : null;
 
     const battleRows = HABIT_LABELS.map(([key, label]) => {
       const row = (r.habits && r.habits[key]) || {};
@@ -216,6 +243,21 @@
 
     const matchCommon = r.matches && Array.isArray(r.matches.common) ? r.matches.common : [];
 
+    const moments = (Array.isArray(r.moments) ? r.moments : [])
+      .map((mo) => ({
+        date: String((mo && mo.date) || ""),
+        messages: (mo && Array.isArray(mo.messages) ? mo.messages : [])
+          .filter((x) => x && x.text && (x.author === "her" || x.author === "me"))
+          .map((x) => ({ author: x.author, text: String(x.text) }))
+      }))
+      .filter((mo) => mo.messages.length > 0);
+
+    let periodText = "";
+    if (r.period && r.period.from && r.period.to) {
+      const days = num(r.period.days);
+      periodText = `${fmtRuDate(r.period.from)} — ${fmtRuDate(r.period.to)}${days > 0 ? ` · ${days} ${daysWord(days)}` : ""}`;
+    }
+
     return {
       herMsg,
       meMsg,
@@ -248,7 +290,10 @@
       activeDay: {
         date: (r.activeDay && r.activeDay.date) || "",
         messages: activeDayMessages,
-        ratio: activeDayRatio
+        ratio: activeDayRatio,
+        hourly: activeHourly,
+        peakHour: activePeakHour,
+        peakCount: activePeakHour !== null ? activeHourly[activePeakHour] : 0
       },
       battleRows,
       emojiCommon,
@@ -268,6 +313,8 @@
       },
       roles: r.roles || null,
       matchTop: matchCommon.length ? matchCommon[0] : null,
+      moments,
+      periodText,
       timezone: r.timezone || ""
     };
   }
@@ -284,10 +331,11 @@
     const questions = [];
     const winnerQuestion = (question, her, me) => {
       if (her + me <= 0) return;
+      const winner = winnerOf(her, me);
       questions.push({
         question,
-        options: ["Она", "Я", "Одинаково"],
-        correct: winnerOf(her, me) === "Ничья" ? "Одинаково" : winnerOf(her, me)
+        options: [personName("her"), personName("me"), "Одинаково"],
+        correct: winner === "Ничья" ? "Одинаково" : personName(winner === "Она" ? "her" : "me")
       });
     };
 
@@ -354,7 +402,26 @@
       }
     }
 
+    questions.forEach((q, qi) => {
+      let seed = (1234567 + qi * 9973) % 2147483648;
+      const rand = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+      };
+      for (let i = q.options.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        const tmp = q.options[i];
+        q.options[i] = q.options[j];
+        q.options[j] = tmp;
+      }
+    });
+
     return questions.slice(0, 7);
+  }
+
+  function getQuizQuestions() {
+    if (!quizCache) quizCache = buildQuiz(data.raw, computeStats(data.raw));
+    return quizCache;
   }
 
   function emptyMarkup(text) {
@@ -419,7 +486,8 @@
           </div>
 
           <p class="intro-hint" id="intro-hint">${esc(intro.hint)}</p>
-          <p class="intro-demo">${esc(data.demoLabel)}</p>
+          <button class="intro-skip" id="intro-skip" type="button">Открыть историю</button>
+          ${data.demo ? `<p class="intro-demo">${esc(data.demoLabel)}</p>` : ""}
         </div>
       </section>
     `;
@@ -467,9 +535,11 @@
       if (!document.contains(btn)) { introRaf = null; return; }
       const dt = introLastTs ? ts - introLastTs : 16;
       introLastTs = ts;
-      const fillMs = reduceMotion.matches ? 650 : 1400;
+      const fillMs = introFast ? 250 : reduceMotion.matches ? 650 : 1400;
       setProgress(introProgress + (introHolding ? dt / fillMs : -dt / 900));
-      introRaf = introDone ? null : requestAnimationFrame(loop);
+      if (introDone) { introRaf = null; return; }
+      if (!introHolding && introProgress <= 0) { introRaf = null; return; }
+      introRaf = requestAnimationFrame(loop);
     }
 
     function startLoop() {
@@ -482,6 +552,7 @@
     function press(event) {
       if (introDone) return;
       if (event) event.preventDefault();
+      introFast = false;
       introHolding = true;
       btn.classList.add("is-holding");
       startLoop();
@@ -490,8 +561,20 @@
     function release() {
       if (introDone) return;
       introHolding = false;
+      introFast = false;
       btn.classList.remove("is-holding");
       startLoop();
+    }
+
+    const skipBtn = document.getElementById("intro-skip");
+    if (skipBtn) {
+      skipBtn.addEventListener("click", () => {
+        if (introDone) return;
+        introFast = true;
+        introHolding = true;
+        btn.classList.add("is-holding");
+        startLoop();
+      });
     }
 
     btn.addEventListener("pointerdown", (event) => {
@@ -534,13 +617,14 @@
         <div class="scale-center">
           <span class="scale-total">${count(stats.totalMsg)}</span>
           <span class="scale-caption">сообщений вместе</span>
+          ${stats.periodText ? `<span class="scale-period">${esc(stats.periodText)}</span>` : ""}
         </div>
         <div class="scale-side side-her">
-          <span class="scale-side-label">Она</span>
+          <span class="scale-side-label">${esc(personName("her"))}</span>
           <span class="scale-side-value">${count(stats.herMsg)} · ${count(stats.herPct, "%")}</span>
         </div>
         <div class="scale-side side-me">
-          <span class="scale-side-label">Я</span>
+          <span class="scale-side-label">${esc(personName("me"))}</span>
           <span class="scale-side-value">${count(stats.meMsg)} · ${count(stats.mePct, "%")}</span>
         </div>
       </div>
@@ -549,18 +633,22 @@
 
   function battleMarkup(screen, stats) {
     if (!stats.battleRows.length) return emptyMarkup("Данных для сравнения привычек пока нет.");
+    const names = (data.intro && data.intro.names) || [];
     return `
       <div class="viz-wrap battle-list">
-        ${stats.battleRows.map((row) => `
+        ${stats.battleRows.map((row) => {
+          const winnerLabel = row.winner === "Ничья" ? "Ничья" : row.winner === "Она" ? names[0] : names[1];
+          return `
           <div class="battle-row">
-            <span class="battle-bar-wrap"><span class="battle-bar bar-her" style="width:${row.share}%"></span></span>
+            <span class="battle-bar-wrap"><span class="battle-num num-her">${row.her}</span><span class="battle-bar bar-her" style="width:${row.share}%"></span></span>
             <span class="battle-center">
               <span class="battle-label">${esc(row.label)}</span>
-              <span class="battle-result">${esc(row.winner)} · ${row.her} : ${row.me}</span>
+              <span class="battle-result">${esc(winnerLabel)} · ${row.her} : ${row.me}</span>
             </span>
-            <span class="battle-bar-wrap"><span class="battle-bar bar-me" style="width:${100 - row.share}%"></span></span>
+            <span class="battle-bar-wrap"><span class="battle-bar bar-me" style="width:${100 - row.share}%"></span><span class="battle-num num-me">${row.me}</span></span>
           </div>
-        `).join("")}
+          `;
+        }).join("")}
         <p class="battle-note">Общего победителя нет: у каждого свои сильные стороны</p>
       </div>
     `;
@@ -581,8 +669,8 @@
           ${wave.map((h, i) => `<span class="voice-bar ${i < half ? "bar-her" : "bar-me"}" style="--h:${num(h)}px;--d:-${i * 0.22}s"></span>`).join("")}
         </div>
         <div class="stat-row">
-          ${statChip("Её голосовые", count(v.herMinutes, " мин"), "tone-her")}
-          ${statChip("Мои голосовые", count(v.meMinutes, " мин"), "tone-me")}
+          ${statChip(`${personName("her")} · голосовые`, count(v.herMinutes, " мин"), "tone-her")}
+          ${statChip(`${personName("me")} · голосовые`, count(v.meMinutes, " мин"), "tone-me")}
           ${v.longest > 0 ? statChip("Самое длинное", count(v.longest, " мин"), "tone-both") : ""}
         </div>
       </div>
@@ -597,9 +685,9 @@
       : [{ x: 50, y: 50, size: 64 }];
     const recordChips = c.record
       ? `
-        ${statChip("Рекорд подряд", count(c.record.count), "tone-both")}
+        ${statChip("Рекорд по кружочкам", count(c.record.count), "tone-both")}
         ${statChip("Дата рекорда", `${esc(c.record.date || "—")} <small>${esc(screen.dateNote || "")}</small>`, "tone-both")}
-        ${statChip("Длительность разговора", count(c.record.minutes, " мин"), "tone-both")}
+        ${statChip("От первого до последнего", count(c.record.minutes, " мин"), "tone-both")}
       `
       : "";
     return `
@@ -612,12 +700,13 @@
           ${orbs.map((o) => `<span class="mini-orb" style="left:${num(o.x)}%;top:${num(o.y)}%;width:${num(o.size)}px;height:${num(o.size)}px"></span>`).join("")}
         </div>
         <div class="stat-row">
-          ${statChip("Её кружочки", count(c.herCount), "tone-her")}
-          ${statChip("Мои кружочки", count(c.meCount), "tone-me")}
+          ${statChip(`${personName("her")} · кружочки`, count(c.herCount), "tone-her")}
+          ${statChip(`${personName("me")} · кружочки`, count(c.meCount), "tone-me")}
           ${statChip("Общая длительность", count(c.minutes, " мин"), "tone-both")}
           ${c.activeDay ? statChip("Самый активный день", `${esc(c.activeDay)} <small>${esc(screen.dateNote || "")}</small>`, "tone-both") : ""}
           ${recordChips}
         </div>
+        ${c.record ? `<p class="phrases-note">Рекорд — самая длинная серия кружочков с паузами до 30 минут</p>` : ""}
       </div>
     `;
   }
@@ -636,15 +725,20 @@
 
   function activeDayMarkup(screen, stats) {
     if (stats.activeDay.messages <= 0) return emptyMarkup("Данных о самом активном дне пока нет.");
-    const points = (Array.isArray(screen.points) && screen.points.length > 1 ? screen.points : [20, 50, 35, 70]).map(num);
+    const hasHourly = Array.isArray(stats.activeDay.hourly) && stats.activeDay.hourly.some((v) => v > 0);
+    const values = hasHourly
+      ? stats.activeDay.hourly.map(num)
+      : (Array.isArray(screen.points) && screen.points.length > 1 ? screen.points.map(num) : [20, 50, 35, 70]);
+    const labels = hasHourly ? ["00", "06", "12", "18", "24"] : (screen.labels || []);
     const W = 320;
     const H = 180;
     const base = 158;
-    const pts = points.map((v, i) => ({
-      x: 14 + i * ((W - 28) / (points.length - 1)),
-      y: base - (v / 100) * 128
+    const maxV = Math.max(...values, 1);
+    const pts = values.map((v, i) => ({
+      x: 14 + i * ((W - 28) / (values.length - 1)),
+      y: base - (v / maxV) * 128
     }));
-    const peakIndex = points.indexOf(Math.max(...points));
+    const peakIndex = values.indexOf(maxV);
     const peak = pts[peakIndex];
     const ratio = ratioText(stats.activeDay.ratio);
     return `
@@ -656,14 +750,16 @@
             <circle class="curve-peak" cx="${peak.x}" cy="${peak.y}" r="6" />
           </svg>
           <div class="curve-labels" aria-hidden="true">
-            ${(screen.labels || []).map((label) => `<span>${esc(label)}</span>`).join("")}
+            ${labels.map((label) => `<span>${esc(label)}</span>`).join("")}
           </div>
+          ${hasHourly ? `<p class="curve-caption">Сообщения по часам в этот день · пик в ${hourLabel(peakIndex)} (${values[peakIndex]} сообщений)</p>` : ""}
         </div>
         <div class="stat-row">
           ${stats.activeDay.date ? statChip("Дата", `${esc(stats.activeDay.date)} <small>${esc(screen.dateNote || "")}</small>`, "tone-both") : ""}
           ${statChip("Сообщений за день", count(stats.activeDay.messages), "tone-both")}
           ${stats.avgPerDay > 0 ? statChip("Обычный день", count(stats.avgPerDay), "tone-both") : ""}
           ${ratio ? statChip("Больше обычного", `<span class="count">${ratio}×</span>`, "tone-both") : ""}
+          ${hasHourly ? statChip("Самый активный час", `${hourLabel(peakIndex)} · ${values[peakIndex]}`, "tone-both") : ""}
         </div>
       </div>
     `;
@@ -683,8 +779,8 @@
             const h = Math.round((day.total / stats.weekdayMax) * 100);
             return `
               <div class="week-col ${isPeak ? "is-peak" : ""}">
-                ${isPeak ? `<span class="week-value">${count(day.total)}</span>` : ""}
-                <span class="week-bar" style="--h:${Math.max(h, 6)}%;--i:${i}"></span>
+                <span class="week-value ${isPeak ? "" : "is-dim"}">${count(day.total)}</span>
+                <span class="week-bar-wrap"><span class="week-bar" style="--h:${Math.max(h, 6)}%;--i:${i}"></span></span>
                 <span class="week-label">${esc(day.label)}</span>
               </div>
             `;
@@ -745,7 +841,7 @@
           </svg>
           <div class="time-center">
             <span class="time-center-value">${stats.overlapHour !== null ? hourLabel(stats.overlapHour) : "—"}</span>
-            <span class="time-center-label">мы оба онлайн</span>
+            <span class="time-center-label">время наибольшей активности</span>
           </div>
         </div>
         <div class="dial-legend" aria-hidden="true">
@@ -785,7 +881,7 @@
           ${w.commonPhrase ? statChip("Самая частая общая фраза", `${esc(w.commonPhrase.text)} · ${count(w.commonPhrase.total)}`, "tone-both") : ""}
         </div>
         <div class="cloud-legend" aria-hidden="true">
-          <span class="word-her">Она</span><span class="word-common">Мы оба</span><span class="word-me">Я</span>
+          <span class="word-her">${esc(personName("her"))}</span><span class="word-common">Мы оба</span><span class="word-me">${esc(personName("me"))}</span>
         </div>
       </div>
     `;
@@ -821,12 +917,13 @@
           </div>
         ` : ""}
         <div class="emoji-panels">
-          ${emojiPanel("Она", rawEmoji.her, "panel-her")}
-          ${emojiPanel("Я", rawEmoji.me, "panel-me")}
+          ${emojiPanel(personName("her"), rawEmoji.her, "panel-her")}
+          ${emojiPanel(personName("me"), rawEmoji.me, "panel-me")}
         </div>
+        <p class="emoji-note">Учитываются эмодзи в сообщениях и реакции на них</p>
         ${rawEmoji.combo && rawEmoji.combo.text ? `
           <div class="stat-row">
-            ${statChip("Частая комбинация", `${esc(rawEmoji.combo.text)} · ${count(rawEmoji.combo.count)}`, "tone-both")}
+            ${statChip("Частая пара подряд", `${esc(rawEmoji.combo.text)} · ${count(rawEmoji.combo.count)}`, "tone-both")}
           </div>
         ` : ""}
       </div>
@@ -845,6 +942,25 @@
           </div>
         `).join("")}
         <p class="phrases-note">Слева её число, справа моё</p>
+      </div>
+    `;
+  }
+
+  function momentsMarkup(screen, stats) {
+    if (!stats.moments.length) return emptyMarkup("Запоминающихся моментов в данных пока нет.");
+    return `
+      <div class="viz-wrap moments-wrap">
+        ${stats.moments.map((moment) => `
+          <div class="moment-card">
+            ${moment.date ? `<p class="moment-date">${esc(moment.date)}</p>` : ""}
+            ${moment.messages.map((msg) => `
+              <div class="moment-row ${msg.author === "her" ? "from-her" : "from-me"}">
+                <span class="moment-author">${esc(personName(msg.author))}</span>
+                <span class="moment-text">${esc(msg.text)}</span>
+              </div>
+            `).join("")}
+          </div>
+        `).join("")}
       </div>
     `;
   }
@@ -893,8 +1009,7 @@
   function renderQuiz() {
     const area = document.getElementById("quiz-area");
     if (!area) return;
-    const stats = computeStats(data.raw);
-    const questions = buildQuiz(data.raw, stats);
+    const questions = getQuizQuestions();
     area.innerHTML = quizMarkup(questions);
 
     area.querySelectorAll(".quiz-option").forEach((btn) => {
@@ -952,7 +1067,7 @@
     if (!gameStarted && !gameFinished) {
       return `
         <div class="game-card">
-          <p class="game-badge">${esc(data.demoLabel)}</p>
+          ${data.demo ? `<p class="game-badge">${esc(data.demoLabel)}</p>` : ""}
           <p class="game-quote">Угадай автора</p>
           <p class="game-rules">${esc((data.raw && data.raw.gameRules) || "")}</p>
           <button class="game-button primary" type="button" id="game-start">Начать игру</button>
@@ -963,14 +1078,14 @@
     if (gameFinished) {
       return `
         <div class="game-card game-result">
-          <p class="game-badge">${esc(data.demoLabel)}</p>
+          ${data.demo ? `<p class="game-badge">${esc(data.demoLabel)}</p>` : ""}
           <p class="game-score">${gameScore} из ${quotes.length}</p>
           <p class="game-result-text">Верных ответов</p>
           <div class="game-actions">
             <button class="game-button ghost" type="button" id="game-replay">Играть ещё раз</button>
             <button class="game-button primary" type="button" id="game-finish">Дальше →</button>
           </div>
-          <p class="game-note">В настоящей версии здесь будут только одобренные цитаты</p>
+          ${data.demo ? `<p class="game-note">В настоящей версии здесь будут только одобренные цитаты</p>` : ""}
         </div>
       `;
     }
@@ -979,19 +1094,21 @@
     const quote = quotes[safeStep];
     const answered = gameAnswered !== null;
     const isCorrect = answered && gameAnswered === quote.author;
+    const answerOrder = safeStep % 2 === 0 ? ["me", "her"] : ["her", "me"];
     return `
       <div class="game-card">
-        <p class="game-badge">${esc(data.demoLabel)}</p>
+        ${data.demo ? `<p class="game-badge">${esc(data.demoLabel)}</p>` : ""}
         <p class="game-progress" aria-hidden="true">
           ${quotes.map((_, i) => `<span class="${i <= safeStep ? "is-on" : ""}"></span>`).join("")}
         </p>
         <p class="game-quote">«${esc(quote.text)}»</p>
         <div class="game-answers">
-          <button class="game-answer answer-me ${answered && quote.author === "me" ? "is-correct" : ""} ${answered && gameAnswered === "me" && !isCorrect ? "is-wrong" : ""}" type="button" data-author="me" ${answered ? "disabled" : ""}>Я</button>
-          <button class="game-answer answer-her ${answered && quote.author === "her" ? "is-correct" : ""} ${answered && gameAnswered === "her" && !isCorrect ? "is-wrong" : ""}" type="button" data-author="her" ${answered ? "disabled" : ""}>Она</button>
+          ${answerOrder.map((author) => `
+            <button class="game-answer answer-${author} ${answered && quote.author === author ? "is-correct" : ""} ${answered && gameAnswered === author && !isCorrect ? "is-wrong" : ""}" type="button" data-author="${author}" ${answered ? "disabled" : ""}>${esc(personName(author))}</button>
+          `).join("")}
         </div>
         ${answered ? `
-          <p class="game-feedback ${isCorrect ? "is-ok" : "is-miss"}">${isCorrect ? "Верно!" : "Не совсем."} ${quote.author === "me" ? "Это написал ты." : "Это написала она."}</p>
+          <p class="game-feedback ${isCorrect ? "is-ok" : "is-miss"}">${isCorrect ? "Верно!" : "Не совсем."} ${quote.author === "me" ? `Это написал ${esc(personName("me"))}.` : `Это написала ${esc(personName("her"))}.`}</p>
           <button class="game-button primary" type="button" id="game-next">${safeStep === quotes.length - 1 ? "Результат →" : "Следующая фраза →"}</button>
         ` : `<p class="game-hint">Кто это мог написать?</p>`}
       </div>
@@ -1136,6 +1253,7 @@
       case "words": return wordsMarkup(screen, stats);
       case "emoji": return emojiMarkup(screen, stats);
       case "phrases-both": return phrasesMarkup(screen, stats);
+      case "moments": return momentsMarkup(screen, stats);
       case "quiz": return quizScreenMarkup();
       case "game": return gameScreenMarkup();
       case "collage": return collageMarkup(screen, stats);
@@ -1273,15 +1391,30 @@
     window.setTimeout(() => { transitionLocked = false; }, reduceMotion.matches ? 150 : 420);
   }
 
-  function returnToIntro() {
-    position = "intro";
-    screenIndex = 0;
+  function resetAllProgress() {
+    quizStep = 0;
+    quizAnswered = null;
+    quizScore = 0;
+    quizFinished = false;
+    quizCache = null;
+    gameStep = 0;
+    gameAnswered = null;
+    gameScore = 0;
+    gameFinished = false;
+    gameStarted = false;
     introProgress = 0;
     introHolding = false;
+    introFast = false;
     introDone = false;
     introLastTs = 0;
     if (introRaf) cancelAnimationFrame(introRaf);
     introRaf = null;
+  }
+
+  function returnToIntro() {
+    resetAllProgress();
+    position = "intro";
+    screenIndex = 0;
     app.innerHTML = introMarkup();
     bindScreenEvents();
     transitionLocked = false;
@@ -1297,6 +1430,7 @@
 
   app.addEventListener("touchend", (event) => {
     if (!event.changedTouches.length || position !== "story") return;
+    if (event.target && event.target.closest && event.target.closest(".game-card")) return;
     const deltaX = event.changedTouches[0].clientX - touchStartX;
     const deltaY = event.changedTouches[0].clientY - touchStartY;
     if (Math.abs(deltaX) < 55 || Math.abs(deltaX) < Math.abs(deltaY) * 1.15) return;
